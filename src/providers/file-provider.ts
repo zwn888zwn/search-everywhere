@@ -71,25 +71,17 @@ export class FileSearchProvider implements SearchProvider {
             // Process each workspace folder
             for (const folder of vscode.workspace.workspaceFolders) {
                 console.log(`Indexing files in workspace folder: ${folder.name}`);
-                const excludePattern = ExclusionPatterns.getExclusionGlob(folder);
-
-                // Find all files in the workspace folder
-                const files = await vscode.workspace.findFiles(
-                    new vscode.RelativePattern(folder, '**/*'),
-                    excludePattern,
-                    maxFiles
-                );
+                const files = await ExclusionPatterns.findFiles(folder, maxFiles);
 
                 console.log(`Found ${files.length} files in ${folder.name}`);
 
                 // Process files in batches to avoid UI freezes
                 const batchSize = 500;
-                const shouldRunDeepExclude = files.length <= 5000;
 
                 for (let i = 0; i < files.length; i += batchSize) {
                     const batch = files.slice(i, i + batchSize);
 
-                    this.processFileBatch(batch, folder, shouldRunDeepExclude);
+                    this.processFileBatch(batch, folder);
 
                     // Log progress for large workspaces
                     if (i > 0 && i % 5000 === 0) {
@@ -115,13 +107,9 @@ export class FileSearchProvider implements SearchProvider {
     /**
      * Process a batch of files
      */
-    private processFileBatch(files: vscode.Uri[], workspaceFolder: vscode.WorkspaceFolder, shouldRunDeepExclude: boolean): void {
+    private processFileBatch(files: vscode.Uri[], workspaceFolder: vscode.WorkspaceFolder): void {
         for (const uri of files) {
             try {
-                if (shouldRunDeepExclude && ExclusionPatterns.shouldExclude(uri)) {
-                    continue;
-                }
-
                 // Keep the root-relative path for collecting parent directories.
                 let relativePath = uri.fsPath;
                 const workspacePath = workspaceFolder.uri.fsPath;

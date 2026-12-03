@@ -14,6 +14,7 @@ import { getIdeaNameMatchScore } from '../search/fuzzysort-adapter';
 import { Debouncer } from '../utils/debouncer';
 import { isWorkspaceFile } from '../utils/workspace';
 import { ExclusionPatterns } from '../utils/exclusions';
+import { getBaseIgnoreRules, getIgnoreScope, resetIgnoreRules, updateIgnoreFile } from '../utils/git-ignore';
 
 interface FileLocationQuery {
     pathQuery: string;
@@ -31,7 +32,7 @@ interface SearchOptions {
  * Main service for coordinating search functionality
  */
 export class SearchService {
-    private static readonly CACHE_VERSION = 10;
+    private static readonly CACHE_VERSION = 11;
     private static readonly MAX_CACHE_LOAD_BYTES = 64 * 1024 * 1024;
     private static readonly MAX_QUERY_CACHE_ENTRIES = 30;
 
@@ -43,6 +44,10 @@ export class SearchService {
     private activityDebouncer: Debouncer;
     private indexUpdateDebouncer: Debouncer;
     private fileIndexRefreshPending = false;
+    private ignoreRebuildPending = false;
+    private indexUpdates = Promise.resolve();
+    private externalIgnoreWatchers: vscode.Disposable[] = [];
+    private ignoreWatchGeneration = 0;
     private cacheLoadPromise: Promise<void>;
     private indexStartupStarted = false;
     private indexRefreshPromise: Promise<void> | undefined;
@@ -53,6 +58,7 @@ export class SearchService {
     private changedTextIndexUris = new Map<string, vscode.Uri>();
     private indexedResultCache = new Map<string, SearchItem[]>();
     private symbolResultCache = new Map<string, SearchItem[]>();
+    private queryCacheGeneration = 0;
     private textResultCache = new Map<string, SearchItem[]>();
 
     /**
@@ -97,6 +103,15 @@ export class SearchService {
 
         // Watch for file changes to update indexes
         this.watchFileChanges();
+        void this.watchExternalIgnoreFiles();
+        this.context.subscriptions.push(
+            vscode.workspace.onDidChangeWorkspaceFolders(() => void this.watchExternalIgnoreFiles()),
+            new vscode.Disposable(() => {
+                this.ignoreWatchGeneration++;
+                this.externalIgnoreWatchers.forEach(watcher => watcher.dispose());
+                this.indexUpdateDebouncer.clear();
+            })
+        );
 
         // Index loading is started during extension activation.
     }
@@ -190,27 +205,27 @@ export class SearchService {
 
         this.context.subscriptions.push(
             workspaceWatcher,
-            workspaceWatcher.onDidChange(uri => this.handleWorkspaceFilesChanged([uri], false)),
-            workspaceWatcher.onDidCreate(uri => this.handleWorkspaceFilesChanged([uri], true)),
-            workspaceWatcher.onDidDelete(uri => this.handleWorkspaceFilesChanged([uri], true))
+            workspaceWatcher.onDidChange(uri => void this.handleWorkspaceFilesChanged([uri], false)),
+            workspaceWatcher.onDidCreate(uri => void this.handleWorkspaceFilesChanged([uri], true)),
+            workspaceWatcher.onDidDelete(uri => void this.handleWorkspaceFilesChanged([uri], true))
         );
 
         // Content saves do not change the file/action index.
         vscode.workspace.onDidSaveTextDocument(document => {
             console.log('File saved, scheduling index update...');
-            this.handleWorkspaceFilesChanged([document.uri], false);
+            void this.handleWorkspaceFilesChanged([document.uri], false);
         });
 
         vscode.workspace.onDidCreateFiles(event => {
-            this.handleWorkspaceFilesChanged(event.files, true);
+            void this.handleWorkspaceFilesChanged(event.files, true);
         });
 
         vscode.workspace.onDidDeleteFiles(event => {
-            this.handleWorkspaceFilesChanged(event.files, true);
+            void this.handleWorkspaceFilesChanged(event.files, true);
         });
 
         vscode.workspace.onDidRenameFiles(event => {
-            this.handleWorkspaceFilesChanged(
+            void this.handleWorkspaceFilesChanged(
                 event.files.flatMap(file => [file.oldUri, file.newUri]),
                 true
             );
@@ -221,16 +236,61 @@ export class SearchService {
         // results appear/disappear after the visible indexing progress ended.
     }
 
-    private handleWorkspaceFilesChanged(uris: readonly vscode.Uri[], refreshFileIndex: boolean): void {
-        const includedUris = uris.filter(uri =>
-            isWorkspaceFile(uri) && !ExclusionPatterns.shouldExclude(uri)
-        );
+    private async watchExternalIgnoreFiles(): Promise<void> {
+        const generation = ++this.ignoreWatchGeneration;
+        const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file');
+        const scopes = await Promise.all(folders.map(folder => getIgnoreScope(folder.uri.fsPath)));
+
+        if (generation !== this.ignoreWatchGeneration) {
+            return;
+        }
+
+        this.externalIgnoreWatchers.forEach(watcher => watcher.dispose());
+        const paths = new Set(scopes.flatMap(scope => scope.sources.map(source => source.file)));
+
+        this.externalIgnoreWatchers = [...paths].map(file => {
+            const listener = () => void this.handleIgnoreFileChanged(file);
+
+            fs.watchFile(file, { persistent: false, interval: 1000 }, listener);
+
+            return new vscode.Disposable(() => fs.unwatchFile(file, listener));
+        });
+        await Promise.all(folders.map(folder => getBaseIgnoreRules(folder.uri.fsPath)));
+    }
+
+    private async handleIgnoreFileChanged(file: string): Promise<void> {
+        if (!(await updateIgnoreFile(file))) {
+            return;
+        }
+        this.invalidateQueryCaches();
+        (this.providers.get('text') as TextSearchProvider | undefined)?.invalidateIndex();
+        this.ignoreRebuildPending = true;
+        this.scheduleIndexUpdate(true);
+    }
+
+    private async handleWorkspaceFilesChanged(uris: readonly vscode.Uri[], refreshFileIndex: boolean): Promise<void> {
+        const includedUris = (await Promise.all(uris.map(async uri => {
+            if (!isWorkspaceFile(uri)) {
+                return undefined;
+            }
+            if (path.basename(uri.fsPath) === '.gitignore') {
+                const parent = uri.with({ path: path.posix.dirname(uri.path) });
+
+                if (!(await ExclusionPatterns.shouldExclude(parent, true))) {
+                    await this.handleIgnoreFileChanged(uri.fsPath);
+                }
+
+                return undefined;
+            }
+
+            return await ExclusionPatterns.shouldExclude(uri) ? undefined : uri;
+        }))).filter((uri): uri is vscode.Uri => uri !== undefined);
 
         if (includedUris.length === 0) {
             return;
         }
 
-        this.invalidateQueryCaches();
+        this.invalidateQueryCaches(false);
 
         const textProvider = this.providers.get('text') as TextSearchProvider | undefined;
 
@@ -239,11 +299,7 @@ export class SearchService {
                 this.changedTextIndexUris.set(uri.toString(), uri);
             }
 
-            if (includedUris.some(uri => path.basename(uri.fsPath) === '.gitignore')) {
-                textProvider.invalidateIndex();
-            } else {
-                textProvider.markIndexStale();
-            }
+            textProvider.markIndexStale();
         }
 
         this.scheduleIndexUpdate(refreshFileIndex);
@@ -258,9 +314,15 @@ export class SearchService {
         this.indexUpdateDebouncer.debounce(() => {
             console.log('Updating search index after file changes...');
             const shouldRefreshFileIndex = this.fileIndexRefreshPending;
+            const rebuildForIgnoreChange = this.ignoreRebuildPending;
 
             this.fileIndexRefreshPending = false;
-            void this.updateIndexFromProviders(shouldRefreshFileIndex);
+            this.ignoreRebuildPending = false;
+            this.indexUpdates = this.indexUpdates.then(async () => {
+                await this.cacheLoadPromise;
+                await this.indexRefreshPromise;
+                await this.updateIndexFromProviders(shouldRefreshFileIndex, rebuildForIgnoreChange);
+            }).catch(error => console.error('Error updating search index:', error));
         });
     }
 
@@ -269,12 +331,16 @@ export class SearchService {
      * saves still rebuild the text index, but avoid rescanning commands and rewriting
      * the file/action cache.
      */
-    private async updateIndexFromProviders(refreshFileIndex: boolean): Promise<void> {
+    private async updateIndexFromProviders(refreshFileIndex: boolean, rebuildForIgnoreChange = false): Promise<void> {
         const textProvider = this.providers.get('text') as TextSearchProvider | undefined;
         const changedTextUris = [...this.changedTextIndexUris.values()];
 
         this.changedTextIndexUris.clear();
-        void textProvider?.refreshFiles(changedTextUris);
+        if (rebuildForIgnoreChange) {
+            void textProvider?.rebuildAfterIgnoreChange();
+        } else {
+            void textProvider?.refreshFiles(changedTextUris);
+        }
 
         if (!refreshFileIndex) {
             return;
@@ -403,6 +469,11 @@ export class SearchService {
     ): Promise<void> {
         if (this.indexRefreshPromise && !force && !recreateProviders) {
             return this.indexRefreshPromise;
+        }
+
+        if (force) {
+            resetIgnoreRules();
+            void this.watchExternalIgnoreFiles();
         }
 
         this.indexRefreshPromise = this.refreshIndexInternal(force, recreateProviders, progress);
@@ -722,14 +793,6 @@ export class SearchService {
         return undefined;
     }
 
-    private isExcludedItem(item: SearchItem): boolean {
-        if ('uri' in item && item.uri instanceof vscode.Uri) {
-            return ExclusionPatterns.shouldExclude(item.uri);
-        }
-
-        return false;
-    }
-
     private deserializeCachedItem(item: CachedSearchItem): SearchItem | undefined {
         if (item.type === SearchItemType.File && item.uri) {
             const uri = vscode.Uri.parse(item.uri);
@@ -969,11 +1032,12 @@ export class SearchService {
                 return cachedResults;
             }
 
+            const cacheGeneration = this.queryCacheGeneration;
             const textResults = await textProvider.search(parsedQuery.textPattern);
             const rankedResults = this.rankResults(textResults, parsedQuery)
                 .slice(0, this.config.performance.maxTextResults);
 
-            if (rankedResults.length > 0) {
+            if (rankedResults.length > 0 && cacheGeneration === this.queryCacheGeneration) {
                 this.cacheQueryResults(this.textResultCache, cacheKey, rankedResults);
             }
 
@@ -1001,11 +1065,14 @@ export class SearchService {
         (this.providers.get('symbols') as SymbolSearchProvider | undefined)?.cancelPendingSearches();
     }
 
-    private invalidateQueryCaches(): void {
+    private invalidateQueryCaches(cancelTextSearch = true): void {
+        this.queryCacheGeneration++;
         this.indexedResultCache.clear();
         this.symbolResultCache.clear();
         this.textResultCache.clear();
-        (this.providers.get('text') as TextSearchProvider | undefined)?.invalidateCache();
+        if (cancelTextSearch) {
+            (this.providers.get('text') as TextSearchProvider | undefined)?.invalidateCache();
+        }
         (this.providers.get('symbols') as SymbolSearchProvider | undefined)?.invalidateCache();
     }
 

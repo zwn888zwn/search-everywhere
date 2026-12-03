@@ -1,22 +1,17 @@
 import * as vscode from 'vscode';
-import * as fs from 'fs';
+import { promises as fs } from 'fs';
 import * as path from 'path';
 import { getConfiguration } from './config';
 import Logger from './logging';
-import { minimatch } from 'minimatch';
+import { Minimatch } from 'minimatch';
 import { isWorkspaceFile } from './workspace';
 
-interface GitIgnoreRule {
-    basePath: string;
-    pattern: string;
-}
+import { getBaseIgnoreRules, getDirectoryIgnoreRule, isGitIgnored, matchesGitIgnore } from './git-ignore';
 
 /**
  * Utility for managing exclusion patterns that are shared across providers
  */
 export class ExclusionPatterns {
-    private static gitIgnoreCache = new Map<string, GitIgnoreRule[]>();
-
     /**
      * Get the default exclusion patterns plus any user-configured ones
      */
@@ -117,269 +112,71 @@ export class ExclusionPatterns {
         return defaultPatterns;
     }
 
-    /**
-     * Get the exclusion pattern string for use with vscode.workspace.findFiles
-     */
-    public static getExclusionGlob(workspaceFolder?: vscode.WorkspaceFolder): string {
-        const patterns = workspaceFolder
-            ? this.getSearchExcludePatterns(workspaceFolder)
-            : this.getExclusionPatterns();
-        const glob = `{${patterns.join(',')}}`;
+    public static getFileExcludePatterns(folder: vscode.WorkspaceFolder): string[] {
+        const configured = vscode.workspace.getConfiguration('files', folder.uri)
+            .get<Record<string, boolean>>('exclude', {});
 
-        Logger.debug(`Generated exclusion glob pattern with ${patterns.length} patterns`);
-
-        return glob;
+        return [...this.getExclusionPatterns(), ...Object.keys(configured).filter(pattern => configured[pattern] === true)];
     }
 
-    public static getSearchExcludePatterns(workspaceFolder: vscode.WorkspaceFolder): string[] {
-        return [
-            ...this.getExclusionPatterns(),
-            ...this.getGitIgnoreGlobPatterns(workspaceFolder)
-        ];
+    private static compilePatterns(folder: vscode.WorkspaceFolder): Minimatch[] {
+        return this.getFileExcludePatterns(folder).map(pattern =>
+            new Minimatch(pattern, { dot: true, matchBase: true, nocase: true, nocomment: true, nonegate: true })
+        );
     }
 
-    /**
-     * Check if a URI should be excluded based on the current exclusion patterns
-     */
-    public static shouldExclude(uri: vscode.Uri): boolean {
-        // Don't exclude non-file URIs (like symbols)
-        if (uri.scheme !== 'file') {
-            Logger.debug(`Skipping exclusion check for non-file URI: ${uri.toString()} (scheme: ${uri.scheme})`);
-
-            return false;
-        }
-
+    public static async shouldExclude(uri: vscode.Uri, isDirectory = false): Promise<boolean> {
         if (!isWorkspaceFile(uri)) {
-            Logger.debug(`Excluded non-workspace file: ${uri.toString()}`);
-
             return true;
         }
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
 
-        // Get relative path from workspace root
-        const workspaceFolder = vscode.workspace.getWorkspaceFolder(uri);
-
-        if (!workspaceFolder) {
-            Logger.debug(`Excluded file without workspace folder: ${uri.toString()}`);
-
+        if (!folder) {
             return true;
         }
+        const relative = path.relative(folder.uri.fsPath, uri.fsPath).split(path.sep).join('/');
 
-        const relativePath = path.relative(workspaceFolder.uri.fsPath, uri.fsPath).split(path.sep).join('/');
-
-        if (this.isIgnoredByGitIgnore(workspaceFolder, relativePath)) {
-            Logger.debug(`Excluded by .gitignore: ${relativePath}`);
-
-            return true;
-        }
-
-        // Check against each pattern
-        const patterns = this.getExclusionPatterns();
-
-        for (const pattern of patterns) {
-            const matches = minimatch(relativePath, pattern, {
-                dot: true,        // Match dot files
-                matchBase: true,  // Match basename if pattern has no slashes
-                nocase: true,     // Case insensitive matching
-                nocomment: true,  // Don't treat leading # as comments
-                nonegate: true,   // Don't treat leading ! as negation
-                noglobstar: false // Enable ** matching (default, but being explicit)
-            });
-
-            if (matches) {
-                Logger.debug(`Excluded: ${relativePath} (matched pattern: ${pattern})`);
-
-                return true;
-            }
-        }
-        Logger.debug(`Included: ${relativePath}`);
-
-        return false;
+        return this.compilePatterns(folder).some(pattern => pattern.match(relative) || (isDirectory && pattern.match(relative + '/')))
+            || await isGitIgnored(folder.uri.fsPath, uri.fsPath, isDirectory);
     }
 
-    private static isIgnoredByGitIgnore(workspaceFolder: vscode.WorkspaceFolder, relativePath: string): boolean {
-        const rules = this.getGitIgnoreRules(workspaceFolder);
-        let ignored = false;
+    public static async findFiles(folder: vscode.WorkspaceFolder, maxFiles = Infinity): Promise<vscode.Uri[]> {
+        const root = folder.uri.fsPath;
+        const patterns = this.compilePatterns(folder);
+        const rules = await getBaseIgnoreRules(root);
+        const files: vscode.Uri[] = [];
 
-        for (const rule of rules) {
-            const scopedPath = this.toScopedRelativePath(relativePath, rule.basePath);
-
-            if (scopedPath === undefined) {
-                continue;
-            }
-
-            const pattern = rule.pattern;
-            const negated = pattern.startsWith('!');
-            const rawPattern = negated ? pattern.substring(1) : pattern;
-
-            if (this.matchesGitIgnorePattern(scopedPath, rawPattern)) {
-                ignored = !negated;
-            }
+        if (matchesGitIgnore(rules, root, true)) {
+            return files;
         }
 
-        return ignored;
-    }
-
-    private static getGitIgnoreRules(workspaceFolder: vscode.WorkspaceFolder): GitIgnoreRule[] {
-        const workspacePath = workspaceFolder.uri.fsPath;
-        const cached = this.gitIgnoreCache.get(workspacePath);
-
-        if (cached) {
-            return cached;
-        }
-
-        try {
-            const rules = this.collectGitIgnoreRules(workspacePath);
-
-            this.gitIgnoreCache.set(workspacePath, rules);
-
-            return rules;
-        } catch {
-            this.gitIgnoreCache.set(workspacePath, []);
-
-            return [];
-        }
-    }
-
-    private static getGitIgnoreGlobPatterns(workspaceFolder: vscode.WorkspaceFolder): string[] {
-        const rules = this.getGitIgnoreRules(workspaceFolder);
-        const expanded = new Set<string>();
-
-        for (const rule of rules) {
-            const pattern = rule.pattern;
-
-            if (pattern.startsWith('!')) {
-                continue;
-            }
-
-            for (const candidate of this.expandGitIgnorePatternToGlobs(pattern, rule.basePath)) {
-                expanded.add(candidate);
-            }
-        }
-
-        return [...expanded];
-    }
-
-    private static collectGitIgnoreRules(workspacePath: string): GitIgnoreRule[] {
-        const rules: GitIgnoreRule[] = [];
-        const stack = [''];
-        const skippedDirs = new Set(['.git', 'node_modules']);
-
-        while (stack.length > 0) {
-            const relativeDir = stack.pop()!;
-            const absoluteDir = path.join(workspacePath, relativeDir);
-            const gitIgnorePath = path.join(absoluteDir, '.gitignore');
-
-            if (fs.existsSync(gitIgnorePath)) {
-                const content = fs.readFileSync(gitIgnorePath, 'utf8');
-                const patterns = content
-                    .split(/\r?\n/)
-                    .map(line => line.trim())
-                    .filter(line => line && !line.startsWith('#'));
-
-                for (const pattern of patterns) {
-                    rules.push({
-                        basePath: relativeDir.split(path.sep).join('/'),
-                        pattern
-                    });
-                }
-            }
-
-            let entries: fs.Dirent[];
-
-            try {
-                entries = fs.readdirSync(absoluteDir, { withFileTypes: true });
-            } catch {
-                continue;
-            }
+        const walk = async (directory: string, relativeDirectory: string): Promise<void> => {
+            rules.push(await getDirectoryIgnoreRule(directory));
+            const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
 
             for (const entry of entries) {
-                if (!entry.isDirectory() || skippedDirs.has(entry.name)) {
+                const relative = relativeDirectory + entry.name;
+                const absolute = path.join(directory, entry.name);
+                const isDirectory = entry.isDirectory();
+
+                if (patterns.some(pattern => pattern.match(relative) || (isDirectory && pattern.match(relative + '/')))
+                    || matchesGitIgnore(rules, absolute, isDirectory)) {
                     continue;
                 }
-
-                const childRelativeDir = relativeDir
-                    ? path.posix.join(relativeDir.split(path.sep).join('/'), entry.name)
-                    : entry.name;
-
-                stack.push(childRelativeDir);
+                if (isDirectory) {
+                    await walk(absolute, relative + '/');
+                } else if (entry.isFile() || entry.isSymbolicLink()) {
+                    files.push(vscode.Uri.file(absolute));
+                }
+                if (files.length >= maxFiles) {
+                    break;
+                }
             }
-        }
+            rules.pop();
+        };
 
-        return rules;
-    }
+        await walk(root, '');
 
-    private static expandGitIgnorePatternToGlobs(pattern: string, basePath: string): string[] {
-        let normalizedPattern = pattern.replace(/\\/g, '/').trim();
-
-        if (!normalizedPattern) {
-            return [];
-        }
-
-        if (normalizedPattern.startsWith('/')) {
-            normalizedPattern = normalizedPattern.substring(1);
-        }
-
-        const directoryOnly = normalizedPattern.endsWith('/');
-
-        if (directoryOnly) {
-            normalizedPattern = normalizedPattern.slice(0, -1);
-        }
-
-        if (!normalizedPattern) {
-            return [];
-        }
-
-        const hasSlash = normalizedPattern.includes('/');
-        const relativeCandidates = hasSlash
-            ? [normalizedPattern, `${normalizedPattern}/**`]
-            : [normalizedPattern, `**/${normalizedPattern}`, `**/${normalizedPattern}/**`];
-
-        if (directoryOnly) {
-            relativeCandidates.push(`${normalizedPattern}/**`);
-            relativeCandidates.push(`**/${normalizedPattern}/**`);
-        }
-
-        return [...new Set(relativeCandidates.map(candidate => this.prefixGitIgnoreGlob(basePath, candidate)))];
-    }
-
-    private static prefixGitIgnoreGlob(basePath: string, candidate: string): string {
-        if (!basePath) {
-            return candidate;
-        }
-
-        if (candidate.startsWith('**/')) {
-            return `${basePath}/${candidate}`;
-        }
-
-        return `${basePath}/${candidate}`;
-    }
-
-    private static toScopedRelativePath(relativePath: string, basePath: string): string | undefined {
-        if (!basePath) {
-            return relativePath;
-        }
-
-        if (relativePath === basePath) {
-            return '';
-        }
-
-        if (!relativePath.startsWith(`${basePath}/`)) {
-            return undefined;
-        }
-
-        return relativePath.substring(basePath.length + 1);
-    }
-
-    private static matchesGitIgnorePattern(relativePath: string, pattern: string): boolean {
-        return this.expandGitIgnorePatternToGlobs(pattern, '').some(candidate =>
-            minimatch(relativePath, candidate, {
-                dot: true,
-                matchBase: !candidate.includes('/'),
-                nocase: false,
-                nocomment: true,
-                nonegate: true,
-                noglobstar: false
-            })
-        );
+        return files;
     }
 }

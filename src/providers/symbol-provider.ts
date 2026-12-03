@@ -72,9 +72,11 @@ export class SymbolSearchProvider implements SearchProvider {
     private startSearch(query: string, cacheKey: string = query.toLowerCase()): Promise<SymbolSearchItem[]> {
         const cacheGeneration = this.cacheGeneration;
         const search = this.fetchSymbols(query).then(items => {
-            if (cacheGeneration === this.cacheGeneration) {
-                this.cacheResults(cacheKey, items);
+            if (cacheGeneration !== this.cacheGeneration) {
+                return [];
             }
+
+            this.cacheResults(cacheKey, items);
 
             return items;
         });
@@ -124,7 +126,7 @@ export class SymbolSearchProvider implements SearchProvider {
             const unique = new Map<string, SymbolSearchItem>();
 
             for (const symbol of symbols) {
-                if (!isWorkspaceFile(symbol.location.uri) || ExclusionPatterns.shouldExclude(symbol.location.uri)) {
+                if (!isWorkspaceFile(symbol.location.uri) || await ExclusionPatterns.shouldExclude(symbol.location.uri)) {
                     continue;
                 }
 

@@ -1,3 +1,4 @@
+import { ExclusionPatterns } from '../utils/exclusions';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -276,14 +277,14 @@ suite('Extension Test Suite', () => {
 	test('Concurrent file refreshes wait for one workspace scan', async () => {
 		const provider = new FileSearchProvider();
 		const workspaceFolder = vscode.workspace.workspaceFolders![0];
-		const originalFindFiles = vscode.workspace.findFiles;
+		const originalFindFiles = ExclusionPatterns.findFiles;
 		let findFilesCalls = 0;
 		let releaseFindFiles!: (uris: vscode.Uri[]) => void;
 		const pendingFiles = new Promise<vscode.Uri[]>(resolve => {
 			releaseFindFiles = resolve;
 		});
 
-		(vscode.workspace as any).findFiles = async () => {
+		ExclusionPatterns.findFiles = async () => {
 			findFilesCalls++;
 
 			return pendingFiles;
@@ -306,7 +307,7 @@ suite('Extension Test Suite', () => {
 			assert.strictEqual(findFilesCalls, 1);
 			assert.ok((await provider.getItems()).some(item => item.label === 'concurrent.ts'));
 		} finally {
-			(vscode.workspace as any).findFiles = originalFindFiles;
+			ExclusionPatterns.findFiles = originalFindFiles;
 		}
 	});
 

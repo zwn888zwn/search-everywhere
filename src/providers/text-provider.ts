@@ -6,6 +6,7 @@ import { SearchItemType, SearchProvider, TextMatchItem } from '../core/types';
 import { ExclusionPatterns } from '../utils/exclusions';
 import Logger from '../utils/logging';
 import { isWorkspaceFile } from '../utils/workspace';
+import { getIgnoreScope } from '../utils/git-ignore';
 
 interface RgMatch {
     type: string;
@@ -52,7 +53,7 @@ const RG_EXECUTABLE_NAME = process.platform === 'win32' ? 'rg.exe' : 'rg';
  */
 export class TextSearchProvider implements SearchProvider {
     private static readonly MAX_CACHE_ENTRIES = 30;
-    private static readonly INDEX_VERSION = 1;
+    private static readonly INDEX_VERSION = 2;
     private static readonly INDEX_FILE_NAME = 'text-index-v1.jsonl';
 
     private searchResults: TextMatchItem[] = [];
@@ -100,6 +101,7 @@ export class TextSearchProvider implements SearchProvider {
         const normalizedQuery = query.trim();
         const cacheKey = normalizedQuery.toLowerCase();
         const generation = ++this.searchGeneration;
+        const indexGeneration = this.indexGeneration;
 
         this.stopCurrentProcess();
 
@@ -149,7 +151,9 @@ export class TextSearchProvider implements SearchProvider {
         }
 
         this.searchResults = results;
-        this.cacheResults(cacheKey, results);
+        if (indexGeneration === this.indexGeneration) {
+            this.cacheResults(cacheKey, results);
+        }
 
         // Do not compete with the first interactive ripgrep search. Once that
         // result is visible, restore the persisted index in the background so
@@ -188,8 +192,14 @@ export class TextSearchProvider implements SearchProvider {
         }
     }
 
+    public async rebuildAfterIgnoreChange(): Promise<void> {
+        await this.refreshPromise;
+        await this.staleCacheDeletePromise;
+        await this.refresh();
+    }
+
     public markIndexStale(): void {
-        this.invalidateCache();
+        this.resultCache.clear();
         this.indexGeneration++;
         this.indexReady = false;
         this.cacheLoadPromise = Promise.resolve(0);
@@ -329,11 +339,7 @@ export class TextSearchProvider implements SearchProvider {
         let complete = true;
 
         for (const folder of workspaceFolders) {
-            const excludePattern = ExclusionPatterns.getExclusionGlob(folder);
-            const uris = await vscode.workspace.findFiles(
-                new vscode.RelativePattern(folder, '**/*'),
-                excludePattern
-            );
+            const uris = await ExclusionPatterns.findFiles(folder);
 
             uris.sort((left, right) => left.fsPath.localeCompare(right.fsPath));
 
@@ -424,7 +430,7 @@ export class TextSearchProvider implements SearchProvider {
                 return;
             }
 
-            if (!isWorkspaceFile(uri) || ExclusionPatterns.shouldExclude(uri)) {
+            if (!isWorkspaceFile(uri) || await ExclusionPatterns.shouldExclude(uri)) {
                 continue;
             }
 
@@ -636,9 +642,12 @@ export class TextSearchProvider implements SearchProvider {
         return 'rg';
     }
 
-    private buildRgArgs(folder: vscode.WorkspaceFolder, plan: TextSearchQueryPlan): string[] {
+    private buildRgArgs(folder: vscode.WorkspaceFolder, plan: TextSearchQueryPlan, globalFile?: string): string[] {
         const args = [
             '--json',
+            '--hidden',
+            '--no-require-git',
+            '--no-ignore-global',
             '--ignore-case',
             '--line-number',
             '--column',
@@ -652,7 +661,10 @@ export class TextSearchProvider implements SearchProvider {
             args.splice(1, 0, '--fixed-strings');
         }
 
-        for (const pattern of ExclusionPatterns.getSearchExcludePatterns(folder)) {
+        if (globalFile) {
+            args.splice(args.length - 2, 0, '--ignore-file', globalFile);
+        }
+        for (const pattern of ExclusionPatterns.getFileExcludePatterns(folder)) {
             args.splice(args.length - 2, 0, '--glob', `!${pattern}`);
         }
 
@@ -665,9 +677,16 @@ export class TextSearchProvider implements SearchProvider {
         plan: TextSearchQueryPlan,
         generation: number
     ): Promise<TextMatchItem[]> {
+        const { globalFile } = await getIgnoreScope(folder.uri.fsPath);
+        const hasGlobalFile = await fs.promises.stat(globalFile).then(stat => stat.isFile(), () => false);
+
+        if (generation !== this.searchGeneration) {
+            return [];
+        }
+
         return new Promise(resolve => {
             const results: TextMatchItem[] = [];
-            const args = this.buildRgArgs(folder, plan);
+            const args = this.buildRgArgs(folder, plan, hasGlobalFile ? globalFile : undefined);
             const child = spawn(this.getRgCommand(), args, {
                 cwd: folder.uri.fsPath,
                 windowsHide: true
