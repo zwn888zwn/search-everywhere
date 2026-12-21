@@ -5,6 +5,7 @@ import * as vscode from 'vscode';
  */
 export enum SearchItemType {
     File = 'file',
+    Api = 'api',
     Command = 'command',
     Symbol = 'symbol',
     Class = 'class',        // Added for specific class filtering

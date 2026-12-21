@@ -31,6 +31,7 @@
         state.token++;
         state.items = [];
         state.selected = null;
+        state.userSelected = false;
         rows.clear();
         results.replaceChildren();
         results.scrollTop = 0;
@@ -99,31 +100,36 @@
                 element.tabIndex = -1;
                 const icon = document.createElement('span');
                 icon.className = `kind kind-${item.type}`;
-                icon.textContent = ({ file: 'F', symbol: 'S', class: 'C', text: '≡', command: '›' })[item.type] || '·';
+                if (item.type === 'api') {
+                    icon.textContent = item.label.split(' ')[0];
+                    icon.dataset.method = icon.textContent;
+                } else {
+                    icon.textContent = ({ file: 'F', symbol: 'S', class: 'C', text: '≡', command: '›' })[item.type] || '·';
+                }
                 icon.setAttribute('aria-hidden', 'true');
                 const label = document.createElement('span');
                 label.className = 'result-label';
                 const path = document.createElement('span');
                 path.className = 'result-path';
                 element.append(icon, label, path);
-                element.addEventListener('click', () => { results.focus(); choose(item.id); });
+                element.addEventListener('click', () => { state.userSelected = true; results.focus(); choose(item.id); });
                 element.addEventListener('dblclick', open);
                 row = { element, label, path, labelText: null, pathText: null };
                 rows.set(item.id, row);
             }
             row.element.id = `result-${index}`;
             if (row.labelText !== item.label) {
-                labelWithMatch(row.label, item.label);
+                labelWithMatch(row.label, item.type === 'api' ? item.label.slice(item.label.indexOf(' ') + 1) : item.label);
                 row.labelText = item.label;
             }
-            const location = item.path + (item.line ? ':' + item.line : '');
+            const location = (item.handler ? item.handler + '  ·  ' : '') + item.path + (item.line ? ':' + item.line : '');
             if (row.pathText !== location) { row.path.textContent = location; row.pathText = location; }
             row.element.title = `${item.label}\n${location}`;
             fragment.append(row.element);
         });
         results.replaceChildren(fragment);
         results.scrollTop = scroll;
-        const selected = ids.has(previous) ? previous : message.items[0]?.id || null;
+        const selected = ids.has(previous) && (state.userSelected || message.items[0]?.type !== 'api') ? previous : message.items[0]?.id || null;
         choose(selected, false);
         results.setAttribute('aria-busy', String(message.busy));
         $('busy').textContent = message.busy ? 'Searching…' : '';
@@ -195,6 +201,7 @@
 
     function setFilter(filter) {
         state.filter = filter;
+        query.placeholder = filter === 'apis' ? 'Search by URL, method or handler' : 'Search files, symbols, APIs, actions and text';
         for (const tab of document.querySelectorAll('[data-filter]')) {
             tab.setAttribute('aria-selected', String(tab.dataset.filter === filter));
         }
@@ -222,7 +229,7 @@
             event.preventDefault();
             const index = state.items.findIndex(item => item.id === state.selected);
             const next = Math.max(0, Math.min(state.items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
-            if (state.items[next]) { choose(state.items[next].id, true); }
+            if (state.items[next]) { state.userSelected = true; choose(state.items[next].id, true); }
         }
     });
     $('open').addEventListener('click', open);
@@ -262,7 +269,7 @@
             initialized = true;
             query.value = typeof saved.query === 'string' ? saved.query : message.query || '';
             setPreviewVisible(state.previewVisible);
-            setFilter(['all', 'classes', 'files', 'symbols', 'actions', 'text'].includes(saved.filter) ? saved.filter : 'all');
+            setFilter(Array.from(document.querySelectorAll('[data-filter]')).some(tab => tab.dataset.filter === saved.filter) ? saved.filter : 'all');
             query.select();
         } else if (message.type === 'focus') {
             query.focus();

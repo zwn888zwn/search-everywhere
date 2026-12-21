@@ -92,6 +92,54 @@ suite('Extension Test Suite', () => {
 		await new Promise(resolve => setTimeout(resolve, 50));
 	});
 
+	test('merging late API results does not repeatedly boost cached file scores', () => {
+        const service = new SearchService(context);
+        const uri = vscode.Uri.joinPath(vscode.workspace.workspaceFolders![0].uri, 'users.go');
+        const file: FileSearchItem = {
+            id: 'file:users', type: SearchItemType.File, uri, label: 'users.go',
+            score: 1, description: '', detail: '', action: async () => {}
+        };
+        const api = { ...file, type: SearchItemType.Api, id: 'api:users', label: 'GET /users', priority: 18000 };
+
+        (service as any).recentlyModifiedFiles.set(uri.toString(), Date.now());
+        service.mergeResults('/users', [[file]]);
+        const merged = service.mergeResults('/users', [[file], [api]]);
+
+        assert.strictEqual(merged[0].id, 'api:users');
+        assert.strictEqual(file.score, 1);
+    });
+
+	test('Gin routes respect ignores and unsaved edits, and disappear when the source is deleted', async () => {
+        const folder = vscode.workspace.workspaceFolders![0];
+        const dir = await fs.promises.mkdtemp(path.join(folder.uri.fsPath, 'gin-ignore-'));
+        const route = path.join(dir, 'api.go');
+        const source = 'package api\nimport "github.com/gin-gonic/gin"\nfunc setup(r *gin.Engine) { r.GET("/items", list) }';
+        const service = new SearchService(context);
+
+        try {
+            await fs.promises.writeFile(path.join(dir, '.gitignore'), 'hidden.go\n');
+            await fs.promises.writeFile(route, source);
+            await fs.promises.writeFile(path.join(dir, 'hidden.go'), source.replace('items', 'hidden'));
+            const first = await service.searchApis('');
+
+            assert.deepStrictEqual(first.map(r => r.label), ['GET /items']);
+            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(route));
+            const edit = new vscode.WorkspaceEdit();
+
+            edit.replace(doc.uri, doc.lineAt(2).range, doc.lineAt(2).text.replace('items', 'changed'));
+            await vscode.workspace.applyEdit(edit);
+            const changed = await service.searchApis('');
+
+            assert.deepStrictEqual(changed.map(r => r.label), ['GET /changed']);
+            await doc.save();
+            await fs.promises.rm(dir, { recursive: true, force: true });
+            await (service as any).handleWorkspaceFilesChanged([doc.uri], true);
+            assert.deepStrictEqual(await service.searchApis(''), []);
+        } finally {
+            await fs.promises.rm(dir, { recursive: true, force: true });
+        }
+    });
+
 	test('Sample test', () => {
 		assert.strictEqual(-1, [1, 2, 3].indexOf(5));
 		assert.strictEqual(-1, [1, 2, 3].indexOf(0));

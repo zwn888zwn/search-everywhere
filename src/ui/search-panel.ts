@@ -4,12 +4,12 @@ import { SearchService } from '../core/search-service';
 import { SearchItem, SearchItemType } from '../core/types';
 import { readCodePreview, resultPath } from './code-preview';
 
-const filters = ['all', 'classes', 'files', 'symbols', 'actions', 'text'] as const;
+const filters = ['all', 'classes', 'files', 'symbols', 'apis', 'actions', 'text'] as const;
 
 type Filter = typeof filters[number];
 const types: Partial<Record<Filter, SearchItemType[]>> = {
     classes: [SearchItemType.Class], files: [SearchItemType.File], symbols: [SearchItemType.Symbol],
-    actions: [SearchItemType.Command], text: [SearchItemType.TextMatch]
+    apis: [SearchItemType.Api], actions: [SearchItemType.Command], text: [SearchItemType.TextMatch]
 };
 
 export class SearchPanel implements vscode.Disposable {
@@ -110,7 +110,7 @@ export class SearchPanel implements vscode.Disposable {
                 type: 'results', revision, busy, error,
                 items: visible.map(item => ({
                     id: item.id, type: item.type, label: String(item.label).replace(/\$\([^)]+\)/g, ''),
-                    path: resultPath(item),
+                    path: resultPath(item), handler: item.type === SearchItemType.Api ? item.description : undefined,
                     line: 'range' in item && item.range instanceof vscode.Range ? item.range.start.line + 1 : undefined
                 }))
             });
@@ -118,19 +118,28 @@ export class SearchPanel implements vscode.Disposable {
 
         try {
             this.service.startIndexing();
-            if (!query.trim()) {
+            if (filter === 'apis') {
+                publish(await this.service.searchApis(query), false);
+            } else if (!query.trim()) {
                 publish(await this.service.getDefaultItems(), false);
             } else if (filter === 'all') {
-                const indexed = this.service.searchIndexed(query);
-                const all = Promise.allSettled([indexed, this.service.searchSymbols(query), this.service.searchText(query)]);
-                const fast = await indexed.catch(() => []);
+                const contributors = [this.service.searchIndexed(query), this.service.searchApis(query),
+                    this.service.searchSymbols(query), this.service.searchText(query)];
+                const groups: SearchItem[][] = [];
+                let pending = contributors.length;
+                let error: string | undefined;
 
-                if (fast.length) { publish(fast, true); }
-
-                const settled = await all;
-                const groups = settled.filter((result): result is PromiseFulfilledResult<SearchItem[]> => result.status === 'fulfilled').map(result => result.value);
-
-                publish(this.service.mergeResults(query, groups), false, settled.some(result => result.status === 'rejected') ? 'Some search sources are unavailable.' : undefined);
+                await Promise.all(contributors.map(async (task, index) => {
+                    try {
+                        groups[index] = await task;
+                    } catch {
+                        error = 'Some search sources are unavailable.';
+                    }
+                    pending--;
+                    if (current() && (!pending || groups[index]?.length)) {
+                        publish(this.service.mergeResults(query, groups), pending > 0, error);
+                    }
+                }));
             } else {
                 const matches = filter === 'text' ? await this.service.searchText(query)
                     : filter === 'symbols' || filter === 'classes' ? await this.service.searchSymbols(query, types[filter])
@@ -195,8 +204,8 @@ export class SearchPanel implements vscode.Disposable {
 
         return `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${asset('search-panel.css')}"></head><body>
 <main class="shell" aria-label="Search Everywhere">
-<header><nav role="tablist" aria-label="Search category">${filters.map((filter, index) => `<button role="tab" data-filter="${filter}" aria-selected="${index === 0}">${filter[0].toUpperCase() + filter.slice(1)}</button>`).join('')}</nav><button id="toggle-preview" class="icon-button" title="Hide preview" aria-label="Hide preview" aria-pressed="true">▤</button><button id="close" class="icon-button" title="Close search" aria-label="Close search">×</button></header>
-<div class="search-field"><span aria-hidden="true">⌕</span><input id="query" type="search" placeholder="Search files, symbols, actions and text" aria-label="Search everywhere" autocomplete="off" spellcheck="false"><span id="busy" aria-live="polite"></span></div>
+<header><nav role="tablist" aria-label="Search category">${filters.map((filter, index) => `<button role="tab" data-filter="${filter}" aria-selected="${index === 0}">${filter === 'apis' ? 'APIs' : filter[0].toUpperCase() + filter.slice(1)}</button>`).join('')}</nav><button id="toggle-preview" class="icon-button" title="Hide preview" aria-label="Hide preview" aria-pressed="true">▤</button><button id="close" class="icon-button" title="Close search" aria-label="Close search">×</button></header>
+<div class="search-field"><span aria-hidden="true">⌕</span><input id="query" type="search" placeholder="Search files, symbols, APIs, actions and text" aria-label="Search everywhere" autocomplete="off" spellcheck="false"><span id="busy" aria-live="polite"></span></div>
 <div id="results" role="listbox" aria-label="Search results" tabindex="0"></div>
 <div id="splitter" role="separator" aria-label="Resize code preview" aria-orientation="horizontal" tabindex="0"></div>
 <section id="preview" aria-label="Code preview"><div class="preview-header"><span id="preview-path" title=""></span><span id="language"></span><button id="open" title="Open selected result" disabled>Open ↵</button></div><div id="code-viewport"><div id="preview-message">Select a result to preview its context</div><div id="code-content" hidden><div id="active-line"></div><pre id="line-numbers" aria-hidden="true"></pre><pre id="code"></pre></div></div><div id="preview-note" hidden>Long lines are shortened. Open the file for the full source.</div></section>

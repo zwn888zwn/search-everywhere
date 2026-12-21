@@ -34,6 +34,7 @@ export enum FilterCategory {
     Classes = 'classes',
     Files = 'files',
     Symbols = 'symbols',
+    APIs = 'APIs',
     Actions = 'actions',
     Text = 'text'
 }
@@ -125,6 +126,11 @@ export class SearchUI {
             tooltip: this.INACTIVE_PREFIX + 'Symbols'
         });
 
+        this.filterButtons.set(FilterCategory.APIs, {
+            iconPath: new vscode.ThemeIcon('globe'),
+            tooltip: this.INACTIVE_PREFIX + 'APIs'
+        });
+
         this.filterButtons.set(FilterCategory.Actions, {
             iconPath: new vscode.ThemeIcon('run'),
             tooltip: this.INACTIVE_PREFIX + 'Actions'
@@ -150,6 +156,7 @@ export class SearchUI {
             FilterCategory.Classes,
             FilterCategory.Files,
             FilterCategory.Symbols,
+            FilterCategory.APIs,
             FilterCategory.Actions,
             FilterCategory.Text
         ];
@@ -193,7 +200,7 @@ export class SearchUI {
 
             this.quickPick.placeholder = `${activeFilterName} only`;
         } else {
-            this.quickPick.placeholder = 'Search files, types, symbols, actions, and text';
+            this.quickPick.placeholder = 'Search files, types, symbols, APIs, actions, and text';
         }
     }
 
@@ -214,6 +221,9 @@ export class SearchUI {
 
             case FilterCategory.Symbols:
                 return new vscode.ThemeIcon('symbol-field', new vscode.ThemeColor('focusBorder')); // Different symbol icon
+
+            case FilterCategory.APIs:
+                return new vscode.ThemeIcon('globe', new vscode.ThemeColor('focusBorder'));
 
             case FilterCategory.Actions:
                 return new vscode.ThemeIcon('play', new vscode.ThemeColor('focusBorder')); // Use 'play' instead of 'run'
@@ -371,7 +381,7 @@ export class SearchUI {
         try {
             this.quickPick.busy = true;
 
-            if (!query.trim()) {
+            if (!query.trim() && searchFilter !== FilterCategory.APIs) {
                 const defaultItems = await this.searchService.getDefaultItems();
 
                 if (this.isCurrentSearch(query, generation, searchFilter)) {
@@ -386,6 +396,7 @@ export class SearchUI {
                 let slowContributorsSettled = false;
                 const slowContributorsPromise = Promise.all([
                     this.searchService.searchSymbols(query),
+                    this.searchService.searchApis(query),
                     this.searchService.searchText(query)
                 ]).then(results => {
                     slowContributorsSettled = true;
@@ -446,6 +457,9 @@ export class SearchUI {
             case FilterCategory.Symbols:
                 return [this.searchService.searchSymbols(query, [SearchItemType.Symbol])];
 
+            case FilterCategory.APIs:
+                return [this.searchService.searchApis(query)];
+
             case FilterCategory.Actions:
                 return [this.searchService.searchIndexed(query, [SearchItemType.Command])];
 
@@ -458,6 +472,7 @@ export class SearchUI {
                 return [
                     this.searchService.searchIndexed(query),
                     this.searchService.searchSymbols(query),
+                    this.searchService.searchApis(query),
                     this.searchService.searchText(query)
                 ];
         }
@@ -518,6 +533,9 @@ export class SearchUI {
 
                 case FilterCategory.Symbols:
                     return item.type === SearchItemType.Symbol;
+
+                case FilterCategory.APIs:
+                    return item.type === SearchItemType.Api;
 
                 case FilterCategory.Actions:
                     return item.type === SearchItemType.Command;
@@ -688,7 +706,7 @@ export class SearchUI {
 
         return {
             label: label,
-            description: description,
+            description: item.type === SearchItemType.Api ? `${item.description}  ·  ${description}` : description,
             alwaysShow: true,
             iconPath: this.getResultIcon(item),
             originalItem: item,

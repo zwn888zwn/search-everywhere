@@ -13,7 +13,7 @@ function harness(reader?: (result: SearchItem) => Promise<CodePreview>) {
     const sent: any[] = [];
     const service = {
         startIndexing() {}, cancelPendingSearches() {}, scheduleBackgroundRefresh() {},
-        getDefaultItems: async (): Promise<SearchItem[]> => [], searchIndexed: async (): Promise<SearchItem[]> => [], searchSymbols: async (): Promise<SearchItem[]> => [], searchText: async (): Promise<SearchItem[]> => [],
+        getDefaultItems: async (): Promise<SearchItem[]> => [], searchIndexed: async (): Promise<SearchItem[]> => [], searchApis: async (): Promise<SearchItem[]> => [], searchSymbols: async (): Promise<SearchItem[]> => [], searchText: async (): Promise<SearchItem[]> => [],
         mergeResults: (_query: string, groups: SearchItem[][]) => groups.flat()
     };
     const context = { workspaceState: { get: () => '', update: async () => {} } } as unknown as vscode.ExtensionContext;
@@ -101,6 +101,23 @@ suite('Integrated search panel', () => {
             await pending;
             assert.strictEqual(h.sent.length, previousLength);
             assert.strictEqual(h.controller.results.size, 0);
+        } finally { h.subject.dispose(); }
+    });
+
+    test('APIs lists routes on an empty query and exposes the handler in All and APIs', async () => {
+        const h = harness();
+        const route = { ...item('api'), label: 'GET /items', type: SearchItemType.Api, description: 'listItems' };
+
+        h.service.searchApis = async () => [route];
+        try {
+            for (const [query, filter] of [['', 'apis'], ['/items', 'all']]) {
+                await h.controller.search(query, filter, 1);
+                const result = h.sent[h.sent.length - 1];
+
+                assert.strictEqual(result.busy, false);
+                assert.strictEqual(result.items[0].handler, 'listItems');
+                assert.strictEqual(result.items[0].label, 'GET /items');
+            }
         } finally { h.subject.dispose(); }
     });
 

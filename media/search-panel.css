@@ -29,6 +29,11 @@ button:hover { background: var(--vscode-toolbar-hoverBackground, #ffffff0d); }
 .kind-symbol { color: #caa0ed; border-radius: 50%; }
 .kind-class { color: #94bfff; border-radius: 50%; }
 .kind-text { color: var(--vscode-icon-foreground, #bbb); border: none; font-size: 20px; }
+.kind-api { width: 54px; font-weight: 600; color: var(--vscode-charts-blue, #68aef8); }
+.kind-api[data-method=GET] { color: var(--vscode-charts-green, #79be83); }
+.kind-api[data-method=DELETE] { color: var(--vscode-charts-red, #f48771); }
+.kind-api:is([data-method=PATCH], [data-method=PUT]) { color: var(--vscode-charts-orange, #ffac67); }
+.result[aria-selected=true] .kind-api { color: inherit; }
 .kind-command { color: #8bc79c; font-size: 16px; }
 .result-label { min-width: 0; max-width: 65%; flex: 0 1 auto; text-overflow: ellipsis; overflow: hidden; }
 .result-path { min-width: 0; flex: 1; color: var(--vscode-descriptionForeground, #999); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }

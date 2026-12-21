@@ -12,10 +12,11 @@ A fast, fuzzy "Search Everywhere" feature for VSCode, inspired by the IntelliJ/P
   - Files in your workspace
   - Classes (classes, interfaces, enums)
   - Symbols (functions, methods, variables)
+  - Gin HTTP routes by URL, method, or handler
   - Commands/Actions in VSCode
   
 - **PyCharm-Style Navigation**:
-  - Tab-style filter categories (All, Classes, Files, Symbols, Actions)
+  - Tab-style filter categories (All, Classes, Files, Symbols, APIs, Actions)
   - Dedicated "Classes" filter for quick class navigation
   - Clean UI with category headers and line numbers
   - Instant results as you type
@@ -41,7 +42,7 @@ A fast, fuzzy "Search Everywhere" feature for VSCode, inspired by the IntelliJ/P
 ## Usage
 
 1. Press `Shift+Shift` to open **Search Everywhere**.
-2. Choose All, Classes, Files, Symbols, Actions, or Text and type your query.
+2. Choose All, Classes, Files, Symbols, APIs, Actions, or Text and type your query.
 3. **Single-click or use Up/Down** to select results. The lower code preview updates continuously while the query and candidate list remain available. Previewing never opens a source editor tab or executes an action.
 4. **Double-click, press Enter, or click Open** to open the chosen result and close the search panel.
 5. Use the preview button to hide or show the lower preview without losing the search, and drag the divider to resize it. `Escape` closes the search.
@@ -49,6 +50,21 @@ A fast, fuzzy "Search Everywhere" feature for VSCode, inspired by the IntelliJ/P
 The integrated layout is inspired by IDEA's Search Everywhere preview. VS Code hosts it in a dedicated **editor panel**, not in its native floating Quick Pick. The panel reads context from the current document (including unsaved edits), shows real line numbers and syntax highlighting, and highlights the selected match. Large or binary files show a preview message and can still be opened explicitly.
 
 The previous floating UI remains available as **Search Everywhere: Classic Quick Pick** in the Command Palette. Search providers, ranking, query syntax, exclusions, and result limits are shared by both interfaces.
+
+### Gin HTTP routes
+
+Press **Shift twice** and paste a URL into **All**, or select **APIs** to browse routes.
+Search for `/v1/users`, `GET https://example.com/v1/users/42?tab=history`, or a handler
+name. Parameters such as `:id` and terminal wildcards such as `*path` match concrete
+URLs. The preview shows the registration. Enter asks the Go definition provider
+for the final handler, falling back to the registration for inline functions,
+ambiguous definitions, or an unavailable language server. No HTTP request is sent.
+
+The in-memory index follows Gin groups, Use chains, same-package registration
+helpers and simple path constants. It respects workspace exclusions and Git
+ignore rules, and skips test files, symlinks and Go files over 1 MiB. Dynamic
+paths and prefixes passed through arbitrary wrappers or other packages may be
+missing or incomplete.
 
 ## Configuration
 

@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
 import { CommandSearchItem, FileSearchItem, FuzzySearcher, SearchEverywhereConfig, SearchItem, SearchItemType, SearchProvider, SymbolKindGroup, SymbolSearchItem, TextMatchItem } from './types';
+import { ApiProvider } from '../providers/api-provider';
 import { FileSearchProvider } from '../providers/file-provider';
 import { CommandSearchProvider } from '../providers/command-provider';
 import { SymbolSearchProvider } from '../providers/symbol-provider';
@@ -36,6 +37,8 @@ export class SearchService {
     private static readonly MAX_CACHE_LOAD_BYTES = 64 * 1024 * 1024;
     private static readonly MAX_QUERY_CACHE_ENTRIES = 30;
 
+    private apiProvider?: ApiProvider;
+    private apiNeedsFreshFiles = false;
     private providers: Map<string, SearchProvider> = new Map();
     private searcher: FuzzySearcher;
     private config: SearchEverywhereConfig;
@@ -82,6 +85,10 @@ export class SearchService {
 
         // Listen for configuration changes
         vscode.workspace.onDidChangeConfiguration(e => {
+            if (e.affectsConfiguration('files.exclude')) {
+                this.apiProvider = undefined;
+                this.apiNeedsFreshFiles = true;
+            }
             if (e.affectsConfiguration('searchEverywhere')) {
                 this.invalidateQueryCaches();
                 this.config = getConfiguration();
@@ -92,7 +99,7 @@ export class SearchService {
                 }
 
                 // Refresh providers if indexing settings changed
-                if (e.affectsConfiguration('searchEverywhere.indexing')) {
+                if (e.affectsConfiguration('searchEverywhere.indexing') || e.affectsConfiguration('searchEverywhere.exclusions')) {
                     void this.refreshIndex(false, true);
                 }
             }
@@ -105,7 +112,17 @@ export class SearchService {
         this.watchFileChanges();
         void this.watchExternalIgnoreFiles();
         this.context.subscriptions.push(
-            vscode.workspace.onDidChangeWorkspaceFolders(() => void this.watchExternalIgnoreFiles()),
+            vscode.workspace.onDidChangeWorkspaceFolders(() => {
+                this.apiProvider = undefined;
+                this.apiNeedsFreshFiles = true;
+                void this.watchExternalIgnoreFiles();
+            }),
+            vscode.workspace.onDidChangeTextDocument(event => {
+                if (event.contentChanges.length && isWorkspaceFile(event.document.uri)) { this.apiProvider?.update(event.document.uri); }
+            }),
+            vscode.workspace.onDidCloseTextDocument(doc => {
+                if (isWorkspaceFile(doc.uri)) { this.apiProvider?.update(doc.uri); }
+            }),
             new vscode.Disposable(() => {
                 this.ignoreWatchGeneration++;
                 this.externalIgnoreWatchers.forEach(watcher => watcher.dispose());
@@ -264,6 +281,8 @@ export class SearchService {
         }
         this.invalidateQueryCaches();
         (this.providers.get('text') as TextSearchProvider | undefined)?.invalidateIndex();
+        this.apiProvider = undefined;
+        this.apiNeedsFreshFiles = true;
         this.ignoreRebuildPending = true;
         this.scheduleIndexUpdate(true);
     }
@@ -290,6 +309,8 @@ export class SearchService {
             return;
         }
 
+        if (!this.apiProvider && refreshFileIndex) { this.apiNeedsFreshFiles = true; }
+        for (const uri of includedUris) { this.apiProvider?.update(uri); }
         this.invalidateQueryCaches(false);
 
         const textProvider = this.providers.get('text') as TextSearchProvider | undefined;
@@ -354,6 +375,8 @@ export class SearchService {
 
         await fileProvider.refresh();
         const items = await fileProvider.getItems();
+
+        this.apiNeedsFreshFiles = false;
         const deduplicationMap = new Map<string, SearchItem>();
 
         for (const item of this.allItems) {
@@ -433,6 +456,8 @@ export class SearchService {
      * Register all search providers
      */
     private registerProviders(): void {
+        this.apiProvider = undefined;
+        this.apiNeedsFreshFiles = false;
         // Add file provider
         if (this.config.indexing.includeFiles) {
             this.providers.set('files', new FileSearchProvider());
@@ -917,6 +942,10 @@ export class SearchService {
             (!allowedTypes || allowedTypes.has(SearchItemType.TextMatch));
         const contributors: Array<Promise<SearchItem[]>> = [this.searchIndexed(query, options.types)];
 
+        if (!allowedTypes || allowedTypes.has(SearchItemType.Api)) {
+            contributors.push(this.searchApis(query));
+        }
+
         if (includeSymbols) {
             contributors.push(this.searchSymbols(query, options.types));
         }
@@ -975,6 +1004,30 @@ export class SearchService {
         this.cacheQueryResults(this.indexedResultCache, cacheKey, rankedResults);
 
         return rankedResults;
+    }
+
+    public async searchApis(query: string): Promise<SearchItem[]> {
+        const term = parseSearchQuery(query).term;
+
+        this.apiProvider ??= new ApiProvider(async () => {
+            // Reuse the file provider except while its debounced directory
+            // refresh is pending. Never rely on the on-disk item cache here.
+            const provider = this.providers.get('files');
+
+            if (provider instanceof FileSearchProvider && !this.apiNeedsFreshFiles) {
+                const items = await provider.getItems();
+
+                return items.filter(item => !item.isDirectory && item.label.endsWith('.go')).map(item => item.uri.fsPath);
+            }
+            const folders = vscode.workspace.workspaceFolders ?? [];
+            const groups = await Promise.all(folders.map(folder => ExclusionPatterns.findFiles(folder)));
+
+            return groups.flat().map(uri => uri.fsPath);
+        });
+        const provider = this.apiProvider;
+        const items = await provider.search(term, this.config.performance.maxResults);
+
+        return provider === this.apiProvider ? items : [];
     }
 
     public async searchSymbols(query: string, types?: SearchItemType[]): Promise<SearchItem[]> {
@@ -1051,9 +1104,12 @@ export class SearchService {
 
     public mergeResults(query: string, resultSets: SearchItem[][], limit: number = this.config.performance.maxResults): SearchItem[] {
         const parsedQuery = parseSearchQuery(query);
-        const results = this.deduplicateResults(resultSets.flat());
+        let results = this.deduplicateResults(resultSets.flat());
 
         if (this.config.activity.enabled && this.recentlyModifiedFiles.size > 0) {
+            // Contributors arrive separately. Keep their cached scores unchanged
+            // when merging the same file or symbol into successive batches.
+            results = results.map(item => typeof item.score === 'number' ? { ...item } : item);
             this.boostRecentlyModifiedItems(results);
         }
 
@@ -1187,7 +1243,7 @@ export class SearchService {
     private deduplicateResults(items: SearchItem[]): SearchItem[] {
         const deduplicationMap = new Map<string, SearchItem>();
         const semanticLocations = new Set(items
-            .filter(item => item.type === SearchItemType.Symbol || item.type === SearchItemType.Class)
+            .filter(item => item.type === SearchItemType.Symbol || item.type === SearchItemType.Class || item.type === SearchItemType.Api)
             .map(item => this.getSourceLineKey(item))
             .filter((key): key is string => Boolean(key)));
 
@@ -1302,6 +1358,7 @@ export class SearchService {
     }
 
     private getResultRank(item: SearchItem, query: ParsedSearchQuery): number {
+        if (item.type === SearchItemType.Api) { return item.priority ?? 0; }
         const normalizedQuery = normalizeSearchText(query.term);
 
         if (!normalizedQuery) {
