@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import { SearchPanel } from '../ui/search-panel';
-import { readCodePreview, CodePreview } from '../ui/code-preview';
+import { readCodePreview, readConstantHints, CodePreview } from '../ui/code-preview';
 import { SearchService } from '../core/search-service';
 import { SearchItem, SearchItemType } from '../core/types';
 
@@ -16,7 +16,7 @@ function harness(reader?: (result: SearchItem) => Promise<CodePreview>) {
         getDefaultItems: async (): Promise<SearchItem[]> => [], searchIndexed: async (): Promise<SearchItem[]> => [], searchApis: async (): Promise<SearchItem[]> => [], searchSymbols: async (): Promise<SearchItem[]> => [], searchText: async (): Promise<SearchItem[]> => [],
         mergeResults: (_query: string, groups: SearchItem[][]) => groups.flat()
     };
-    const context = { workspaceState: { get: () => '', update: async () => {} } } as unknown as vscode.ExtensionContext;
+    const context = { workspaceState: { get: (_key: string, fallback: unknown) => fallback, update: async () => {} } } as unknown as vscode.ExtensionContext;
     const subject = new SearchPanel(service as unknown as SearchService, context, reader);
     const controller = subject as any;
     let closed = false;
@@ -129,6 +129,49 @@ suite('Integrated search panel', () => {
             await h.controller.search('', 'files', 1);
             assert.deepStrictEqual(h.sent[0].items.map((result: any) => result.id), ['file']);
         } finally { h.subject.dispose(); }
+    });
+
+    test('scope defaults to dependencies and symbol rows expose the package and location', async () => {
+        const h = harness();
+        const symbol = { ...item('Alias'), type: SearchItemType.Symbol, uri: vscode.Uri.file('/pkg/mod/lib/const.go'),
+            symbolKind: vscode.SymbolKind.Constant, containerName: 'example.org/lib', range: new vscode.Range(5, 1, 5, 6), external: true };
+
+        h.service.searchSymbols = async (...args: unknown[]) => args[2] ? [symbol] : [];
+        try {
+            await h.controller.receive({ type: 'ready' });
+            assert.strictEqual(h.sent[0].includeNonProject, true);
+            await h.controller.search('Alias', 'symbols', 1);
+            const row = h.sent[1].items[0];
+
+            assert.strictEqual(row.container, 'example.org/lib');
+            assert.strictEqual(row.file, 'const.go');
+            assert.strictEqual(row.line, 6);
+            assert.strictEqual(row.kind, 'Constant');
+            assert.strictEqual(row.canSplit, true);
+            await h.controller.receive({ type: 'search', revision: 2, query: 'Alias', filter: 'all', includeNonProject: false });
+            await h.controller.search('Alias', 'all', 2);
+            assert.deepStrictEqual(h.sent[h.sent.length - 1].items, []);
+        } finally { h.subject.dispose(); }
+    });
+
+    test('Go constant hints use preview offsets and ignore unrelated or stale hints', async () => {
+        const content = '\n'.repeat(15) + 'const Alias = pkg.Value';
+        const doc = await vscode.workspace.openTextDocument({ language: 'go', content });
+        const result = { ...item('Alias'), uri: doc.uri, range: new vscode.Range(15, 6, 15, 11) };
+        const registration = vscode.languages.registerInlayHintsProvider({ language: 'go', scheme: 'untitled' }, {
+            provideInlayHints(document) {
+                return [new vscode.InlayHint(document.lineAt(15).range.end, [new vscode.InlayHintLabelPart('= "model"')]),
+                    new vscode.InlayHint(new vscode.Position(15, 6), 'arg:')];
+            }
+        });
+
+        try {
+            const preview = await readCodePreview(result);
+
+            assert.deepStrictEqual(await readConstantHints(result, preview), [{ offset: content.length - 5, value: '= "model"' }]);
+            assert.deepStrictEqual(await readConstantHints(result, { ...preview, version: -1 }), []);
+            assert.deepStrictEqual(await readConstantHints(result, { ...preview, truncated: true }), []);
+        } finally { registration.dispose(); }
     });
 
     test('preview reads bounded unsaved code with real line numbers and safe syntax HTML', async () => {

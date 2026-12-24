@@ -125,6 +125,14 @@ export class ExclusionPatterns {
         );
     }
 
+    /** Language providers may return dependencies outside the workspace. Keep explicit exclusions there. */
+    public static externalSymbolExclusions(): Minimatch[] {
+        const excluded = vscode.workspace.getConfiguration('files').get<Record<string, boolean>>('exclude', {});
+
+        return [...(getConfiguration().exclusions ?? []), ...Object.keys(excluded).filter(key => excluded[key] === true)]
+            .map(pattern => new Minimatch(pattern, { dot: true, matchBase: true, nocase: true, nocomment: true, nonegate: true }));
+    }
+
     public static async shouldExclude(uri: vscode.Uri, isDirectory = false): Promise<boolean> {
         if (!isWorkspaceFile(uri)) {
             return true;

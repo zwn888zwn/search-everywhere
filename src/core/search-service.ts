@@ -86,6 +86,7 @@ export class SearchService {
         // Listen for configuration changes
         vscode.workspace.onDidChangeConfiguration(e => {
             if (e.affectsConfiguration('files.exclude')) {
+                this.invalidateQueryCaches();
                 this.apiProvider = undefined;
                 this.apiNeedsFreshFiles = true;
             }
@@ -1030,7 +1031,7 @@ export class SearchService {
         return provider === this.apiProvider ? items : [];
     }
 
-    public async searchSymbols(query: string, types?: SearchItemType[]): Promise<SearchItem[]> {
+    public async searchSymbols(query: string, types?: SearchItemType[], includeNonProject = false): Promise<SearchItem[]> {
         const parsedQuery = parseSearchQuery(query);
 
         if (!parsedQuery.term || !this.config.indexing.includeSymbols) {
@@ -1044,14 +1045,14 @@ export class SearchService {
         }
 
         const allowedTypes = types ? new Set(types) : undefined;
-        const cacheKey = this.getQueryCacheKey(parsedQuery, types);
+        const cacheKey = (includeNonProject ? 'all:' : 'project:') + this.getQueryCacheKey(parsedQuery, types);
         const cachedResults = this.getCachedQueryResults(this.symbolResultCache, cacheKey);
 
         if (cachedResults) {
             return cachedResults;
         }
 
-        const results = (await symbolProvider.search(parsedQuery.term))
+        const results = (await symbolProvider.search(parsedQuery.term, includeNonProject))
             .filter(item => !allowedTypes || allowedTypes.has(item.type))
             .filter(item => isStrongSymbolNameMatch(item.label, parsedQuery.term));
         const rankedResults = this.rankResults(results, parsedQuery)
@@ -1370,6 +1371,8 @@ export class SearchService {
         const labelRank = getMatchQualityRank(label, query.term, 12000, 10500, 8200, 8000);
         const pathRank = getMatchQualityRank(pathText, query.term, 7600, 6800, 4800, 2800);
         let rank = item.priority || 0;
+
+        if ('external' in item && item.external) { rank -= 200; }
 
         // The strongest field determines relevance. A weak path subsequence may
         // break close ties, but must not overwhelm an exact label/content hit.

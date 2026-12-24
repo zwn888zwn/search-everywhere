@@ -531,6 +531,37 @@ suite('Extension Test Suite', () => {
 		assert.deepStrictEqual(results.map(item => item.label), ['boolean', 'Boolean']);
 	});
 
+	test('Scope changes share a language server request but keep distinct ranked results', async () => {
+		const query = 'SampleExternalConstant';
+		const service = new SearchService(context);
+		const local = vscode.Uri.joinPath(vscode.workspace.workspaceFolders![0].uri, 'constants.go');
+		const dependency = vscode.Uri.file('/tmp/pkg/mod/example.org/lib@v1/const.go');
+		let calls = 0;
+		const registration = vscode.languages.registerWorkspaceSymbolProvider({
+			provideWorkspaceSymbols(term) {
+				if (term !== query) { return []; }
+				calls++;
+
+				return [dependency, local].map(uri => new vscode.SymbolInformation(
+					query, vscode.SymbolKind.Constant, 'example.org/lib',
+					new vscode.Location(uri, new vscode.Range(5, 1, 5, 23))
+				));
+			}
+		});
+
+		try {
+			const [all, project] = await Promise.all([service.searchSymbols(query, undefined, true), service.searchSymbols(query)]);
+
+			assert.deepStrictEqual(all.map(item => (item as SymbolSearchItem).uri.path), [local.path, dependency.path]);
+			assert.deepStrictEqual(project.map(item => (item as SymbolSearchItem).uri.path), [local.path]);
+			assert.strictEqual((await service.searchSymbols(query, undefined, true)).length, 2);
+			assert.strictEqual((await service.searchSymbols(query)).length, 1);
+			assert.strictEqual(calls, 1);
+		} finally {
+			registration.dispose();
+		}
+	});
+
 	test('Symbol provider runs one request and keeps only the latest queued query', async () => {
 		const provider = new SymbolSearchProvider();
 		const releases = new Map<string, () => void>();

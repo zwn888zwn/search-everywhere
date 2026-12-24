@@ -3,6 +3,8 @@
     'use strict';
     const vscode = acquireVsCodeApi();
     const $ = id => document.getElementById(id);
+    const zh = document.documentElement.lang === 'zh';
+    const searching = zh ? '搜索中…' : 'Searching…';
     const saved = vscode.getState() || {};
     const state = { query: '', filter: 'all', revision: 0, token: 0, items: [], selected: null, previewVisible: saved.previewVisible !== false };
     const rows = new Map();
@@ -19,8 +21,8 @@
         $('preview-message').textContent = message;
         $('preview-message').hidden = false;
         $('code-content').hidden = true;
-        $('preview-path').textContent = '';
-        $('language').textContent = '';
+        $('location').textContent = '';
+        $('preview-path').title = '';
         $('preview-note').hidden = true;
         code.replaceChildren();
     }
@@ -36,12 +38,13 @@
         results.replaceChildren();
         results.scrollTop = 0;
         results.setAttribute('aria-busy', 'true');
-        $('busy').textContent = 'Searching…';
+        $('busy').textContent = searching;
         $('count').textContent = '';
         $('open').disabled = true;
-        clearPreview('Searching…');
+        $('open').hidden = true;
+        clearPreview(searching);
         persist();
-        vscode.postMessage({ type: 'search', query: state.query, filter: state.filter, revision: state.revision });
+        vscode.postMessage({ type: 'search', query: state.query, filter: state.filter, revision: state.revision, includeNonProject: $('external').checked });
     }
 
     function choose(id, reveal = false, force = false) {
@@ -59,18 +62,21 @@
             results.removeAttribute('aria-activedescendant');
             query.removeAttribute('aria-activedescendant');
         }
-        $('open').disabled = !row;
-        $('open').textContent = state.items.find(item => item.id === id)?.type === 'command' ? 'Run ↵' : 'Open ↵';
+        const item = state.items.find(candidate => candidate.id === id);
+        $('open').disabled = !item;
+        $('open').hidden = !item;
+        $('open').textContent = item?.canSplit ? (zh ? '在右侧拆分中打开' : 'Open to the Side')
+            : item?.type === 'command' ? (zh ? '运行 ↵' : 'Run ↵') : (zh ? '打开 ↵' : 'Open ↵');
         if ((changed || force) && row && state.previewVisible) {
             state.token++;
-            clearPreview('Loading preview…');
+            clearPreview(zh ? '加载预览…' : 'Loading preview…');
             vscode.postMessage({ type: 'select', revision: state.revision, id, token: state.token });
         }
     }
 
-    function open() {
+    function open(beside = false) {
         if (state.selected) {
-            vscode.postMessage({ type: 'open', revision: state.revision, id: state.selected });
+            vscode.postMessage({ type: 'open', revision: state.revision, id: state.selected, beside });
         }
     }
 
@@ -104,17 +110,20 @@
                     icon.textContent = item.label.split(' ')[0];
                     icon.dataset.method = icon.textContent;
                 } else {
-                    icon.textContent = ({ file: 'F', symbol: 'S', class: 'C', text: '≡', command: '›' })[item.type] || '·';
+                    if (item.kind) { icon.dataset.kind = item.kind; }
+                    icon.textContent = item.kind?.slice(0, 1) || ({ file: 'F', symbol: 'S', class: 'C', text: '≡', command: '›' })[item.type] || '·';
                 }
                 icon.setAttribute('aria-hidden', 'true');
                 const label = document.createElement('span');
                 label.className = 'result-label';
                 const path = document.createElement('span');
                 path.className = 'result-path';
-                element.append(icon, label, path);
+                const file = document.createElement('span');
+                file.className = 'result-file';
+                element.append(icon, label, path, file);
                 element.addEventListener('click', () => { state.userSelected = true; results.focus(); choose(item.id); });
-                element.addEventListener('dblclick', open);
-                row = { element, label, path, labelText: null, pathText: null };
+                element.addEventListener('dblclick', () => open());
+                row = { element, label, path, file, labelText: null, pathText: null };
                 rows.set(item.id, row);
             }
             row.element.id = `result-${index}`;
@@ -123,24 +132,29 @@
                 row.labelText = item.label;
             }
             const location = (item.handler ? item.handler + '  ·  ' : '') + item.path + (item.line ? ':' + item.line : '');
-            if (row.pathText !== location) { row.path.textContent = location; row.pathText = location; }
+            if (row.pathText !== location) {
+                row.path.textContent = item.container || location;
+                row.file.textContent = item.container ? item.file : '';
+                row.pathText = location;
+            }
             row.element.title = `${item.label}\n${location}`;
             fragment.append(row.element);
         });
         results.replaceChildren(fragment);
         results.scrollTop = scroll;
-        const selected = ids.has(previous) && (state.userSelected || message.items[0]?.type !== 'api') ? previous : message.items[0]?.id || null;
+        // Until the user navigates, follow the best hit as slower symbol providers arrive.
+        const selected = ids.has(previous) && state.userSelected ? previous : message.items[0]?.id || null;
         choose(selected, false);
         results.setAttribute('aria-busy', String(message.busy));
-        $('busy').textContent = message.busy ? 'Searching…' : '';
-        $('count').textContent = message.error || `${message.items.length} result${message.items.length === 1 ? '' : 's'}`;
+        $('busy').textContent = message.busy ? searching : '';
+        $('count').textContent = message.error || (zh ? `${message.items.length} 项` : `${message.items.length} result${message.items.length === 1 ? '' : 's'}`);
         $('count').title = message.error || '';
         if (!message.items.length) {
             const empty = document.createElement('div');
             empty.className = 'empty-results';
-            empty.textContent = message.busy ? 'Searching…' : message.error || 'No results';
+            empty.textContent = message.busy ? searching : message.error || (zh ? '无匹配结果' : 'No results');
             results.append(empty);
-            clearPreview(message.busy ? 'Searching…' : 'Try another search or category');
+            clearPreview(message.busy ? searching : (zh ? '试试其他关键词或分类' : 'Try another search or category'));
         }
     }
 
@@ -164,10 +178,41 @@
         }
     }
 
+    function renderHints(hints) {
+        // Offsets refer to the original source. Generated labels stay out of selections and clipboard text.
+        code.querySelectorAll('.inlay').forEach(node => node.remove());
+        const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+        let offset = 0;
+        let index = 0;
+        while (walker.nextNode() && index < hints.length) {
+            const node = walker.currentNode;
+            const end = offset + node.length;
+            const parts = [];
+            let start = 0;
+            while (index < hints.length && hints[index].offset <= end) {
+                const hint = hints[index++];
+                const badge = document.createElement('span');
+                badge.className = 'inlay';
+                badge.dataset.value = hint.value;
+                badge.setAttribute('aria-label', hint.value);
+                parts.push(node.data.slice(start, hint.offset - offset), badge);
+                start = hint.offset - offset;
+            }
+            if (parts.length) {
+                node.before(...parts);
+                node.deleteData(0, start);
+            }
+            offset = end;
+        }
+    }
+
     function renderPreview(preview) {
-        $('preview-path').textContent = preview.path || '';
-        $('preview-path').title = preview.path || '';
-        $('language').textContent = preview.language || '';
+        const selected = state.items.find(item => item.id === state.selected);
+        code.dataset.kind = selected?.kind || '';
+        const line = selected?.line;
+        const location = (preview.path || '') + (line ? ':' + line : '');
+        $('location').textContent = location;
+        $('preview-path').title = location;
         if (preview.message) {
             $('preview-message').textContent = preview.message;
             $('preview-message').hidden = false;
@@ -192,8 +237,9 @@
         $('preview').hidden = !visible;
         $('splitter').hidden = !visible;
         $('toggle-preview').setAttribute('aria-pressed', String(visible));
-        $('toggle-preview').setAttribute('aria-label', visible ? 'Hide preview' : 'Show preview');
-        $('toggle-preview').title = visible ? 'Hide preview' : 'Show preview';
+        const toggle = visible ? (zh ? '隐藏预览' : 'Hide preview') : (zh ? '显示预览' : 'Show preview');
+        $('toggle-preview').setAttribute('aria-label', toggle);
+        $('toggle-preview').title = toggle;
         if (visible) { choose(state.selected, false, true); }
         else { state.token++; vscode.postMessage({ type: 'hidePreview' }); }
         persist();
@@ -201,7 +247,8 @@
 
     function setFilter(filter) {
         state.filter = filter;
-        query.placeholder = filter === 'apis' ? 'Search by URL, method or handler' : 'Search files, symbols, APIs, actions and text';
+        query.placeholder = filter === 'apis' ? (zh ? '搜索 URL、请求方法或处理函数' : 'Search by URL, method or handler')
+            : (zh ? '搜索文件、符号、端点、操作和文本' : 'Search files, symbols, APIs, actions and text');
         for (const tab of document.querySelectorAll('[data-filter]')) {
             tab.setAttribute('aria-selected', String(tab.dataset.filter === filter));
         }
@@ -209,6 +256,10 @@
         query.focus();
     }
 
+    $('external').addEventListener('change', () => {
+        search();
+        query.focus();
+    });
     query.addEventListener('input', search);
     for (const tab of document.querySelectorAll('[data-filter]')) {
         tab.addEventListener('click', () => setFilter(tab.dataset.filter));
@@ -232,7 +283,7 @@
             if (state.items[next]) { state.userSelected = true; choose(state.items[next].id, true); }
         }
     });
-    $('open').addEventListener('click', open);
+    $('open').addEventListener('click', () => open(state.items.some(item => item.id === state.selected && item.canSplit)));
     $('close').addEventListener('click', () => vscode.postMessage({ type: 'close' }));
     $('toggle-preview').addEventListener('click', () => setPreviewVisible(!state.previewVisible));
 
@@ -267,6 +318,7 @@
         const message = event.data;
         if (message.type === 'init' && !initialized) {
             initialized = true;
+            $('external').checked = message.includeNonProject === true;
             query.value = typeof saved.query === 'string' ? saved.query : message.query || '';
             setPreviewVisible(state.previewVisible);
             setFilter(Array.from(document.querySelectorAll('[data-filter]')).some(tab => tab.dataset.filter === saved.filter) ? saved.filter : 'all');
@@ -275,8 +327,9 @@
             query.focus();
         } else if (message.type === 'results' && message.revision === state.revision) {
             renderResults(message);
-        } else if (message.type === 'preview' && message.revision === state.revision && message.id === state.selected && message.token === state.token && state.previewVisible) {
-            renderPreview(message.preview);
+        } else if (message.revision === state.revision && message.id === state.selected && message.token === state.token && state.previewVisible) {
+            if (message.type === 'preview') { renderPreview(message.preview); }
+            if (message.type === 'hints') { renderHints(message.hints); }
         }
     });
     vscode.postMessage({ type: 'ready' });

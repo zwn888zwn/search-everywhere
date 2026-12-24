@@ -22,6 +22,7 @@ for (const [name, grammar] of Object.entries({ go, java, javascript, typescript,
 export interface CodePreview {
     path: string;
     language?: string;
+    version?: number;
     firstLine?: number;
     lineCount?: number;
     targetLine?: number;
@@ -107,5 +108,34 @@ export async function readCodePreview(item: SearchItem): Promise<CodePreview> {
         ? hljs.highlight(code, { language, ignoreIllegals: true }).value
         : code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-    return { path, language: document.languageId, firstLine: first + 1, lineCount: lines.length, targetLine: target + 1, html, highlightStart, highlightEnd, truncated };
+    return { path, language: document.languageId, version: document.version, firstLine: first + 1, lineCount: lines.length, targetLine: target + 1, html, highlightStart, highlightEnd, truncated };
+}
+
+/** Convert Go's resolved constant hints to UTF-16 offsets within the bounded preview. */
+export async function readConstantHints(item: SearchItem, preview: CodePreview): Promise<{ offset: number; value: string }[]> {
+    if (preview.language !== 'go' || !preview.firstLine || !preview.lineCount || preview.truncated ||
+        !('uri' in item) || !(item.uri instanceof vscode.Uri)) { return []; }
+    const uri = item.uri;
+    const doc = vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
+
+    if (!doc || doc.version !== preview.version) { return []; }
+    const first = preview.firstLine - 1;
+    const last = first + preview.lineCount - 1;
+    const range = new vscode.Range(new vscode.Position(first, 0), doc.lineAt(last).range.end);
+    const hints = await vscode.commands.executeCommand<vscode.InlayHint[]>('vscode.executeInlayHintProvider', uri, range);
+
+    if (!hints || doc.isClosed || doc.version !== preview.version) { return []; }
+    const offsets = [0];
+
+    for (let line = first; line < last; line++) {
+        offsets.push(offsets[line - first] + doc.lineAt(line).text.length + 1);
+    }
+
+    return hints.flatMap(({ position, label }) => {
+        const value = (typeof label === 'string' ? label : label.map(part => part.value).join('')).trim();
+
+        if (!range.contains(position) || !/^=\s/.test(value) || /[\r\n]/.test(value)) { return []; }
+
+        return [{ offset: offsets[position.line - first] + position.character, value }];
+    }).sort((a, b) => a.offset - b.offset);
 }

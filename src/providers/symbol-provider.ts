@@ -30,7 +30,14 @@ export class SymbolSearchProvider implements SearchProvider {
         this.pendingRequest = undefined;
     }
 
-    public search(query: string): Promise<SymbolSearchItem[]> {
+    public async search(query: string, includeNonProject = false): Promise<SymbolSearchItem[]> {
+        // Share one language-server request even when the scope changes mid-query.
+        const items = await this.lookup(query);
+
+        return includeNonProject ? items : items.filter(item => !item.external);
+    }
+
+    private lookup(query: string): Promise<SymbolSearchItem[]> {
         const normalizedQuery = query.trim();
 
         if (!normalizedQuery) {
@@ -76,7 +83,8 @@ export class SymbolSearchProvider implements SearchProvider {
                 return [];
             }
 
-            this.cacheResults(cacheKey, items);
+            // A language server may still be starting when the panel first opens.
+            if (items.length) { this.cacheResults(cacheKey, items); }
 
             return items;
         });
@@ -125,12 +133,19 @@ export class SymbolSearchProvider implements SearchProvider {
             ) || [];
             const unique = new Map<string, SymbolSearchItem>();
 
+            const exclusions = ExclusionPatterns.externalSymbolExclusions();
+
             for (const symbol of symbols) {
-                if (!isWorkspaceFile(symbol.location.uri) || await ExclusionPatterns.shouldExclude(symbol.location.uri)) {
+                const uri = symbol.location.uri;
+
+                if (uri.scheme !== 'file') { continue; }
+                const external = !isWorkspaceFile(uri);
+
+                if (external ? exclusions.some(pattern => pattern.match(uri.path)) : await ExclusionPatterns.shouldExclude(uri)) {
                     continue;
                 }
 
-                const item = this.convertToSearchItem(symbol);
+                const item = this.convertToSearchItem(symbol, external);
 
                 unique.set(item.id, item);
             }
@@ -143,7 +158,7 @@ export class SymbolSearchProvider implements SearchProvider {
         }
     }
 
-    private convertToSearchItem(symbol: vscode.SymbolInformation): SymbolSearchItem {
+    private convertToSearchItem(symbol: vscode.SymbolInformation, external: boolean): SymbolSearchItem {
         const symbolGroup = mapSymbolKindToGroup(symbol.kind);
         const type = symbolGroup === SymbolKindGroup.Class ? SearchItemType.Class : SearchItemType.Symbol;
         const range = symbol.location.range;
@@ -156,6 +171,8 @@ export class SymbolSearchProvider implements SearchProvider {
             type,
             uri: symbol.location.uri,
             range,
+            external,
+            containerName: symbol.containerName,
             symbolKind: symbol.kind,
             symbolGroup,
             priority: this.getSymbolPriority(symbol.kind),

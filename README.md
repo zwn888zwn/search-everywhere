@@ -44,8 +44,10 @@ A fast, fuzzy "Search Everywhere" feature for VSCode, inspired by the IntelliJ/P
 1. Press `Shift+Shift` to open **Search Everywhere**.
 2. Choose All, Classes, Files, Symbols, APIs, Actions, or Text and type your query.
 3. **Single-click or use Up/Down** to select results. The lower code preview updates continuously while the query and candidate list remain available. Previewing never opens a source editor tab or executes an action.
-4. **Double-click, press Enter, or click Open** to open the chosen result and close the search panel.
+4. **Double-click or press Enter** to open the result. Choose **Open to the Side** to open its source in another editor group.
 5. Use the preview button to hide or show the lower preview without losing the search, and drag the divider to resize it. `Escape` closes the search.
+
+**Include non-project items** is checked by default and remembered per workspace. All, Classes and Symbols can show dependency and standard library symbols returned by your language server. Files and Text stay within the workspace. For Go, enable `go.inlayHints.constantValues` in VS Code to see resolved constants in both the editor and the preview.
 
 The integrated layout is inspired by IDEA's Search Everywhere preview. VS Code hosts it in a dedicated **editor panel**, not in its native floating Quick Pick. The panel reads context from the current document (including unsaved edits), shows real line numbers and syntax highlighting, and highlights the selected match. Large or binary files show a preview message and can still be opened explicitly.
 

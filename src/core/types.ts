@@ -105,6 +105,8 @@ export interface SymbolSearchItem extends SearchItem {
     range: vscode.Range;
     symbolKind: vscode.SymbolKind;
     symbolGroup?: SymbolKindGroup;
+    external?: boolean;
+    containerName?: string;
 }
 
 /**
