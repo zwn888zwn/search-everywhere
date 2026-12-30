@@ -13,6 +13,20 @@
     const code = $('code');
     let initialized = false;
 
+    // Keep the hit visible when a long code line or a narrow panel clips the prefix.
+    const matchObserver = new ResizeObserver(entries => {
+        for (const { target } of entries) {
+            const marks = target.querySelectorAll('mark');
+            const mark = marks[marks.length - 1];
+            if (!mark) { continue; }
+            const end = mark.offsetLeft + mark.offsetWidth;
+            const shift = target.scrollWidth > target.clientWidth
+                ? Math.max(0, Math.min(mark.offsetLeft - 12, end + 24 - target.clientWidth)) : 0;
+            target.classList.toggle('shifted', shift > 0);
+            target.scrollLeft = shift;
+        }
+    });
+
     function persist() {
         vscode.setState({ query: state.query, filter: state.filter, previewVisible: state.previewVisible });
     }
@@ -34,6 +48,7 @@
         state.items = [];
         state.selected = null;
         state.userSelected = false;
+        matchObserver.disconnect();
         rows.clear();
         results.replaceChildren();
         results.scrollTop = 0;
@@ -80,14 +95,17 @@
         }
     }
 
-    function labelWithMatch(element, text) {
-        element.replaceChildren();
-        const term = state.query.trim().replace(/^"|"$/g, '');
+    function labelWithMatch(element, item) {
+        const text = item.type === 'api' ? item.label.slice(item.label.indexOf(' ') + 1) : item.label;
+        // Only use HTML from the extension's escaping syntax highlighter.
+        if (item.type === 'text' && item.html) { element.innerHTML = item.html; }
+        else { element.textContent = text; }
+        const term = item.match || state.query.trim().replace(/^"|"$/g, '');
         const index = term ? text.toLowerCase().indexOf(term.toLowerCase()) : -1;
-        if (index < 0) { element.textContent = text; return; }
-        const match = document.createElement('mark');
-        match.textContent = text.slice(index, index + term.length);
-        element.append(text.slice(0, index), match, text.slice(index + term.length));
+        if (index >= 0) {
+            markSource(element, index, index + term.length);
+            if (element.classList.contains('code-label')) { matchObserver.observe(element); }
+        }
     }
 
     function renderResults(message) {
@@ -111,11 +129,12 @@
                     icon.dataset.method = icon.textContent;
                 } else {
                     if (item.kind) { icon.dataset.kind = item.kind; }
-                    icon.textContent = item.kind?.slice(0, 1) || ({ file: 'F', symbol: 'S', class: 'C', text: '≡', command: '›' })[item.type] || '·';
+                    icon.textContent = item.kind?.slice(0, 1) || ({ file: 'F', symbol: 'S', class: 'C', text: 'T', command: '›' })[item.type] || '·';
                 }
                 icon.setAttribute('aria-hidden', 'true');
                 const label = document.createElement('span');
                 label.className = 'result-label';
+                if (item.type === 'text' || item.kind) { label.classList.add('code-label'); }
                 const path = document.createElement('span');
                 path.className = 'result-path';
                 const file = document.createElement('span');
@@ -128,13 +147,19 @@
             }
             row.element.id = `result-${index}`;
             if (row.labelText !== item.label) {
-                labelWithMatch(row.label, item.type === 'api' ? item.label.slice(item.label.indexOf(' ') + 1) : item.label);
+                labelWithMatch(row.label, item);
                 row.labelText = item.label;
             }
             const location = (item.handler ? item.handler + '  ·  ' : '') + item.path + (item.line ? ':' + item.line : '');
             if (row.pathText !== location) {
-                row.path.textContent = item.container || location;
-                row.file.textContent = item.container ? item.file : '';
+                if (item.type === 'text' || item.kind) {
+                    const path = item.path.replaceAll('\\', '/');
+                    const slash = path.lastIndexOf('/');
+                    row.path.textContent = item.container || (item.kind ? path.slice(0, slash + 1) : '');
+                    row.file.textContent = (item.file || path.slice(slash + 1)) + (item.line ? ':' + item.line : '');
+                } else {
+                    row.path.textContent = location;
+                }
                 row.pathText = location;
             }
             row.element.title = `${item.label}\n${location}`;
@@ -158,9 +183,9 @@
         }
     }
 
-    function markSource(start, end) {
+    function markSource(element, start, end) {
         if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) { return; }
-        const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
         const matches = [];
         let offset = 0;
         while (walker.nextNode()) {
@@ -172,7 +197,7 @@
         for (const { node, from, to } of matches) {
             const text = node.textContent;
             const mark = document.createElement('mark');
-            mark.className = 'source-match';
+            if (element === code) { mark.className = 'source-match'; }
             mark.textContent = text.slice(from, to);
             node.replaceWith(document.createTextNode(text.slice(0, from)), mark, document.createTextNode(text.slice(to)));
         }
@@ -224,7 +249,7 @@
         $('line-numbers').textContent = Array.from({ length: preview.lineCount }, (_, index) => preview.firstLine + index).join('\n');
         // Only the extension's escaping syntax highlighter produces this HTML.
         code.innerHTML = preview.html || '';
-        markSource(preview.highlightStart, preview.highlightEnd);
+        markSource(code, preview.highlightStart, preview.highlightEnd);
         $('active-line').style.top = `${8 + (preview.targetLine - preview.firstLine) * 20}px`;
         $('preview-note').hidden = !preview.truncated;
         $('code-viewport').scrollLeft = 0;

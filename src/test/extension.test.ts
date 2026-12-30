@@ -931,6 +931,34 @@ suite('Extension Test Suite', () => {
 		assert.ok(quickPickItems[0].label.includes('ChallengeRoomPushEventSent'));
 	});
 
+	test('All ranks a spaced Go function name before string usages unless quoted', async () => {
+		const service = new SearchService(context);
+		const query = 'invalid search query';
+		const uri = vscode.Uri.joinPath(vscode.workspace.workspaceFolders![0].uri, 'api162_test.go');
+		const provider = vscode.languages.registerWorkspaceSymbolProvider({
+			provideWorkspaceSymbols(term) {
+				return term === query ? [new vscode.SymbolInformation(
+					'example.org/server/service.TestV162RetryInvalidSearchQuery', vscode.SymbolKind.Function,
+					'example.org/server/service', new vscode.Location(uri, new vscode.Range(530, 5, 530, 36))
+				)] : [];
+			}
+		});
+		const label = 'return "", errors.New("invalid search query")';
+		const usage: TextMatchItem = {
+			id: 'text:usage', type: SearchItemType.TextMatch, label, lineText: label, matchText: query,
+			uri, range: new vscode.Range(163, 23, 163, 43), description: 'api162_test.go', detail: '',
+			priority: 55, score: 1, action: async () => {}
+		};
+
+		try {
+			const symbols = await service.searchSymbols(query);
+
+			assert.strictEqual(symbols.length, 1);
+			assert.strictEqual(service.mergeResults(query, [[usage], symbols])[0].id, symbols[0].id);
+			assert.strictEqual(service.mergeResults('"' + query + '"', [[usage], symbols])[0].id, usage.id);
+		} finally { provider.dispose(); }
+	});
+
 	test('Symbol search drops loose subsequences and keeps direct name matches', async () => {
 		const searchService = new SearchService(context);
 		const uri = vscode.Uri.file('/tmp/Model/ChallengeRoomPush.go');

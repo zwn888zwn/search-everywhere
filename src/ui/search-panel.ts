@@ -1,19 +1,40 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
 import { SearchService } from '../core/search-service';
-import { SearchItem, SearchItemType, SymbolSearchItem } from '../core/types';
-import { readCodePreview, readConstantHints, resultPath } from './code-preview';
+import { parseSearchQuery, symbolPhraseMatch } from '../core/search-query';
+import { SearchItem, SearchItemType, SymbolSearchItem, TextMatchItem } from '../core/types';
+import { highlightResultLine, readCodePreview, readConstantHints, resultPath } from './code-preview';
 
 const scopeKey = 'searchEverywhere.includeNonProject';
 
-function symbolInfo(item: SearchItem) {
-    if (item.type !== SearchItemType.Symbol && item.type !== SearchItemType.Class) { return {}; }
+function resultLabel(item: SearchItem, term: string) {
+    if (item.type === SearchItemType.TextMatch) {
+        const text = item as TextMatchItem;
+
+        return { label: text.label, html: highlightResultLine(text.uri.path, text.label), match: text.matchText };
+    }
+    if (item.type !== SearchItemType.Symbol && item.type !== SearchItemType.Class) {
+        return { label: String(item.label).replace(/\$\([^)]+\)/g, '') };
+    }
     const symbol = item as SymbolSearchItem;
     const path = symbol.uri.path;
     const file = path.slice(path.lastIndexOf('/') + 1);
-    const container = symbol.containerName || (symbol.external ? path.slice(0, path.lastIndexOf('/')) : undefined);
+    const kind = vscode.SymbolKind[symbol.symbolKind];
+    let label = symbol.label;
+    let container = symbol.containerName || (symbol.external ? path.slice(0, path.lastIndexOf('/')) : undefined);
 
-    return { file, container, kind: vscode.SymbolKind[symbol.symbolKind], external: symbol.external };
+    if (file.endsWith('.go')) {
+        // gopls may return the entire import path in both name and containerName.
+        const dot = container && label.startsWith(container + '.') ? container.length : label.indexOf('.', label.lastIndexOf('/') + 1);
+
+        if (dot > 0 && (label.includes('/') || label.slice(0, dot) === container)) {
+            container = label.slice(0, dot);
+            label = label.slice(dot + 1);
+        }
+        if ((kind === 'Function' || kind === 'Method') && !label.endsWith(')')) { label += '()'; }
+    }
+
+    return { label, match: symbolPhraseMatch(label, term), file, container, kind, external: symbol.external };
 }
 
 const filters = ['all', 'classes', 'files', 'symbols', 'apis', 'actions', 'text'] as const;
@@ -121,6 +142,8 @@ export class SearchPanel implements vscode.Disposable {
 
     private async search(query: string, filter: Filter, revision: number): Promise<void> {
         const generation = this.generation;
+        const { term } = parseSearchQuery(query);
+        const labels = new Map<string, ReturnType<typeof resultLabel>>();
         const current = () => !!this.panel && generation === this.generation && revision === this.revision;
         const publish = (items: SearchItem[], busy: boolean, error?: string) => {
             if (!current()) { return; }
@@ -130,13 +153,17 @@ export class SearchPanel implements vscode.Disposable {
             this.results = new Map(visible.map(item => [item.id, item]));
             void this.panel?.webview.postMessage({
                 type: 'results', revision, busy, error,
-                items: visible.map(item => ({
-                    id: item.id, type: item.type, label: String(item.label).replace(/\$\([^)]+\)/g, ''),
-                    ...symbolInfo(item),
-                    canSplit: 'uri' in item && !('isDirectory' in item && item.isDirectory),
-                    path: resultPath(item), handler: item.type === SearchItemType.Api ? item.description : undefined,
-                    line: 'range' in item && item.range instanceof vscode.Range ? item.range.start.line + 1 : undefined
-                }))
+                items: visible.map(item => {
+                    // Later contributors can republish the same highlighted lines.
+                    if (!labels.has(item.id)) { labels.set(item.id, resultLabel(item, term)); }
+
+                    return {
+                        id: item.id, type: item.type, ...labels.get(item.id),
+                        canSplit: 'uri' in item && !('isDirectory' in item && item.isDirectory),
+                        path: resultPath(item), handler: item.type === SearchItemType.Api ? item.description : undefined,
+                        line: 'range' in item && item.range instanceof vscode.Range ? item.range.start.line + 1 : undefined
+                    };
+                })
             });
         };
 

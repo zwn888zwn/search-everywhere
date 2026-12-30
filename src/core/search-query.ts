@@ -1,3 +1,11 @@
+/** Match a phrase in the identifier itself, never across package or receiver names. */
+export function symbolPhraseMatch(label: string, term: string): string | undefined {
+    if (term.length > 256 || !/^[a-z0-9]+(?:\s+[a-z0-9]+)+$/i.test(term)) { return undefined; }
+    const name = label.slice(label.lastIndexOf('.') + 1);
+
+    return new RegExp(term.split(/\s+/).join('_?'), 'i').exec(name)?.[0];
+}
+
 export interface ParsedSearchQuery {
     raw: string;
     term: string;

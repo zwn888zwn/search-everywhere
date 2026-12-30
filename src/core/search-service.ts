@@ -8,7 +8,7 @@ import { FileSearchProvider } from '../providers/file-provider';
 import { CommandSearchProvider } from '../providers/command-provider';
 import { SymbolSearchProvider } from '../providers/symbol-provider';
 import { TextSearchProvider } from '../providers/text-provider';
-import { parseSearchQuery, ParsedSearchQuery } from './search-query';
+import { parseSearchQuery, ParsedSearchQuery, symbolPhraseMatch } from './search-query';
 import { getConfiguration } from '../utils/config';
 import { SearchFactory } from '../search/search-factory';
 import { getIdeaNameMatchScore } from '../search/fuzzysort-adapter';
@@ -1392,6 +1392,8 @@ export class SearchService {
 
             case SearchItemType.Symbol:
                 rank += 400;
+                // "invalid search query" should find RetryInvalidSearchQuery before string usages.
+                if (!query.exact && symbolPhraseMatch(label, query.term)) { rank += 2200; }
                 break;
 
             case SearchItemType.File:

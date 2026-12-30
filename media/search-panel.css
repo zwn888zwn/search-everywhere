@@ -41,7 +41,7 @@ svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width:
 .kind-symbol[data-kind=Constant] { color: var(--vscode-symbolIcon-constantForeground,#e69a5c); position: relative; border: 0; }
 .kind-symbol[data-kind=Constant]::before { content: ""; position: absolute; inset: 1px; border: 1px solid currentColor; border-radius: 2px; transform: rotate(45deg); }
 .kind-class { color: var(--vscode-symbolIcon-classForeground,#94bfff); border-radius: 50%; }
-.kind-text { color: var(--vscode-icon-foreground,#bbb); border: none; font-size: 18px; }
+.kind-text { color: var(--vscode-icon-foreground,#bbb); font-size: 10px; }
 .kind-api { width: 54px; font-weight: 600; color: var(--vscode-charts-blue, #68aef8); }
 .kind-api[data-method=GET] { color: var(--vscode-charts-green, #79be83); }
 .kind-api[data-method=DELETE] { color: var(--vscode-charts-red, #f48771); }
@@ -49,12 +49,19 @@ svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width:
 .result[aria-selected=true] .kind-api { color: inherit; }
 .kind-command { color: var(--vscode-charts-green, #8bc79c); font-size: 16px; }
 .result-label { min-width: 0; max-width: 65%; flex: 0 1 auto; text-overflow: ellipsis; overflow: hidden; }
+.code-label { position: relative; max-width: 76%; font: 1em/20px var(--vscode-editor-font-family, monospace); white-space: pre; tab-size: 4; }
+.code-label.shifted { text-overflow: clip; mask-image: linear-gradient(to right, transparent, black 12px); }
 .result-path, .result-file { min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .result-path { flex: 1; }
-.result-file { max-width: 28%; text-align: right; }
+.result-file { max-width: 30%; text-align: right; direction: rtl; unicode-bidi: isolate; }
+.code-label ~ :is(.result-path, .result-file) { font-size: .92em; }
 .result-file:empty { display: none; }
 .result[aria-selected=true] :is(.result-path, .result-file) { color: inherit; opacity: .85; }
-.result mark { background: color-mix(in srgb, var(--vscode-charts-yellow, #e4b04e) 28%, transparent); color: inherit; border-radius: 3px; font-weight: 600; }
+.result mark { background: color-mix(in srgb, var(--vscode-charts-yellow, #e4b04e) 28%, transparent); color: var(--vscode-foreground, #ddd); border-radius: 3px; font-weight: 600; }
+.result[aria-selected=true] mark { color: var(--vscode-list-activeSelectionForeground, #fff); }
+.vscode-dark .result mark { background: var(--vscode-charts-yellow, #e4b04e); color: #28231b; font-weight: 500; }
+.vscode-dark .result[aria-selected=true] .hljs-keyword, .vscode-dark .result[aria-selected=true] .hljs-literal { color: #ffb470; }
+.vscode-dark .result[aria-selected=true] .hljs-string { color: #b5d593; }
 .empty-results, #preview-message { padding: 20px; color: var(--vscode-descriptionForeground, #999); white-space: pre-wrap; overflow-wrap: anywhere; }
 #splitter { height: 4px; flex-shrink: 0; background: var(--line); background-clip: content-box; border-block: 1px solid transparent; cursor: row-resize; }
 #splitter:hover, #splitter:focus-visible { background: var(--vscode-focusBorder, #007acc); }
@@ -95,7 +102,7 @@ footer { background: var(--vscode-sideBar-background, var(--panel)); min-height:
 .vscode-light .hljs-title, .vscode-light .hljs-title.function_ { color: #795e26; }
 .vscode-light .hljs-type, .vscode-light .hljs-built_in, .vscode-light .hljs-title.class_ { color: #267f99; }
 .vscode-light .hljs-variable, .vscode-light .hljs-params, .vscode-light .hljs-attr { color: #001080; }
-body:is(.vscode-high-contrast, .vscode-high-contrast-light) #code [class*="hljs-"] { color: inherit; }
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) [class*="hljs-"] { color: inherit; }
 body:is(.vscode-high-contrast, .vscode-high-contrast-light) .result[aria-selected=true] :is(.kind, .result-path, .result-file) { color: inherit; opacity: 1; }
 @media (max-width: 680px) {
     body { padding: 4px; }
@@ -105,7 +112,8 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .result[aria-selecte
     .search-field { margin: 6px; }
     .scope { margin-right: auto; }
     .result-label { max-width: 60%; }
-    .result-file { display: none; }
+    .code-label + .result-path { visibility: hidden; }
+    .result-file { max-width: 38%; }
     #count { font-size: 11px; }
     footer { gap: 4px; padding: 0 6px; }
 }

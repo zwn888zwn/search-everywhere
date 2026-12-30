@@ -154,6 +154,34 @@ suite('Integrated search panel', () => {
         } finally { h.subject.dispose(); }
     });
 
+    test('results show a short Go function name and safe highlighted source without opening files', async () => {
+        const h = harness();
+        const uri = vscode.Uri.file('/server/service/api162_test.go');
+        const containerName = 'example.org/server/service';
+        const name = 'TestV162RetryInvalidSearchQuery';
+        const symbol = { ...item('func'), type: SearchItemType.Symbol, label: containerName + '.' + name, uri,
+            containerName, symbolKind: vscode.SymbolKind.Function, range: new vscode.Range(530, 5, 530, 36) };
+        const label = 'return errors.New("invalid search query <script> $(value)")';
+        const usage = { ...item('usage'), type: SearchItemType.TextMatch, label, uri,
+            matchText: 'invalid search query', range: new vscode.Range(163, 19, 163, 39) };
+
+        h.service.searchSymbols = async () => [symbol];
+        h.service.searchText = async () => [usage];
+        try {
+            await h.controller.search('invalid search query', 'all', 1);
+            const [func, text] = h.sent.at(-1).items;
+
+            assert.strictEqual(func.label, name + '()');
+            assert.strictEqual(func.match, 'InvalidSearchQuery');
+            assert.strictEqual(func.file, 'api162_test.go');
+            assert.strictEqual(func.line, 531);
+            assert.strictEqual(func.container, containerName);
+            assert.strictEqual(text.label, label);
+            assert.ok(text.html.includes('hljs-keyword') && text.html.includes('hljs-string'));
+            assert.ok(text.html.includes('&lt;script&gt;') && !text.html.includes('<script>'));
+        } finally { h.subject.dispose(); }
+    });
+
     test('Go constant hints use preview offsets and ignore unrelated or stale hints', async () => {
         const content = '\n'.repeat(15) + 'const Alias = pkg.Value';
         const doc = await vscode.workspace.openTextDocument({ language: 'go', content });

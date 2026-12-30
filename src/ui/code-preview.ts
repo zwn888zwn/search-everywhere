@@ -19,6 +19,15 @@ for (const [name, grammar] of Object.entries({ go, java, javascript, typescript,
     hljs.registerLanguage(name, grammar);
 }
 
+/** Highlight one result line using the preview grammars, without loading its document. */
+export function highlightResultLine(path: string, text: string): string | undefined {
+    const language = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+
+    if (text.length > 1000 || !hljs.getLanguage(language)) { return undefined; }
+
+    return hljs.highlight(text, { language, ignoreIllegals: true }).value;
+}
+
 export interface CodePreview {
     path: string;
     language?: string;
